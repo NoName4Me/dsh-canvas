@@ -1,7 +1,5 @@
 <div align="center">
 
-<img src="./docs/assets/hero-banner.jpg" alt="dsh-canvas — Multi-Canvas Diagramming Monorepo for DeepSeek Harness" width="100%" />
-
 # dsh-canvas
 
 **Multi-Canvas Collaborative Diagramming Monorepo for DeepSeek Harness (DSH)**
@@ -15,6 +13,10 @@ Unified Semantic IR · CJK-Aware Auto Layout · 4 Curated Themes · Dual Indepen
 [![Node](https://img.shields.io/badge/node-%3E%3D22-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![pnpm](https://img.shields.io/badge/pnpm-10.x-F69220?logo=pnpm&logoColor=white)](https://pnpm.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-1e293b.svg)](./LICENSE)
+
+<br />
+
+<img src="./docs/assets/hero-banner.jpg" alt="dsh-canvas — Structured draw.io diagrams and hand-drawn Excalidraw whiteboards powered by a shared core" width="92%" />
 
 </div>
 
