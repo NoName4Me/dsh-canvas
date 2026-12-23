@@ -20,10 +20,14 @@ test('@jonge/dsh-drawio exports both named and default Cordis plugin metadata', 
 
   const yml = await readFile(join(root, 'cordis.patch.yml'), 'utf8')
   const client = await readFile(join(root, 'src', 'client.js'), 'utf8')
+  const server = await readFile(join(root, 'src', 'plugin.js'), 'utf8')
   assert.match(yml, /@jonge\/dsh-drawio/)
   assert.doesNotMatch(yml, /dsh-cc-/)
   assert.doesNotMatch(client, /dsh-cc-drawio/)
   assert.doesNotMatch(client, /x-dsh-cc/)
+  assert.doesNotMatch(server, /requestRejection/)
+  assert.match(server, /auth:\s*'required'/)
+  assert.match(server, /requireOwnerPeer/)
 })
 
 test('DrawioCanvasService creates all 5 diagram types without manual coordinates', async () => {

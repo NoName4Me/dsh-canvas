@@ -207,6 +207,26 @@ async function prepareExcalidrawEditor({ watch }) {
   return null
 }
 
+function checkDshVersion() {
+  const probe = spawnSync('dsh', ['--version'], { encoding: 'utf8' })
+  if (probe.error) {
+    throw new Error(`Failed to invoke dsh CLI: ${probe.error.message}`)
+  }
+  const versionText = `${probe.stdout ?? ''}\n${probe.stderr ?? ''}`.trim()
+  const match = versionText.match(/(\d+)\.(\d+)\.(\d+)/u)
+  if (match) {
+    const major = Number(match[1])
+    const minor = Number(match[2])
+    if (major === 0 && minor < 3) {
+      throw new Error(
+        `Detected dsh ${match[0]}, but this repo targets DSH >= 0.3.0. `
+        + 'Please upgrade your local dsh CLI to 0.3.x first (e.g. `dsh update` or `npm i -g @deepseek-ai/dsh@latest`).',
+      )
+    }
+    console.log(`[dev] Using dsh ${versionText.split(/\r?\n/u)[0]}`)
+  }
+}
+
 function linkPluginsIntoProfile(profile, dirs) {
   const targets = dirs.map(dir => `link:${dir}`)
   console.log(`[dev] Linking plugins into dsh profile "${profile}": ${targets.join(' ')}`)
@@ -231,6 +251,7 @@ const activeDirs = [
 
 let watchCtx = null
 try {
+  if (opts.install || opts.boot) checkDshVersion()
   if (enableDrawio) await prepareDrawioAssets()
   if (enableExcalidraw) watchCtx = await prepareExcalidrawEditor({ watch: !opts.once })
   if (opts.install) linkPluginsIntoProfile(opts.profile, activeDirs)

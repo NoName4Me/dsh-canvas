@@ -3,6 +3,7 @@ export { messageOf, canvasError, boundedIdentifier, finiteInteger } from './erro
 export {
   DEFAULT_CONTENT_TYPES,
   STRICT_CANVAS_CSP,
+  requireOwnerPeer,
   sameOriginMutationGuard,
   readJsonBody,
   sendJson,

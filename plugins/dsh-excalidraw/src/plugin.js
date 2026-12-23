@@ -7,6 +7,7 @@ import {
   createStaticAssetHandler,
   dshHome,
   explicitlyForbidsDrawing,
+  requireOwnerPeer,
   sameOriginMutationGuard,
   sendJson,
 } from '@jonge/dsh-canvas-kit'
@@ -99,16 +100,13 @@ export function apply(ctx) {
     }
   }, { prepend: true, global: true })
 
-  ctx.inject(['webServer', 'connection'], routeCtx => {
+  ctx.inject(['webServer'], routeCtx => {
     routeCtx.effect(() => routeCtx.webServer.register({
       kind: 'prefix',
       path: PREFIX,
-      handler: async (req, res) => {
-        const rejection = routeCtx.connection.requestRejection(req)
-        if (rejection !== undefined) {
-          res.writeHead(rejection).end()
-          return
-        }
+      auth: 'required',
+      handler: async (req, res, peer) => {
+        if (!requireOwnerPeer(res, peer)) return
         const url = new URL(String(req.url), 'http://localhost')
         const route = url.pathname.slice(PREFIX.length) || '/'
         try {

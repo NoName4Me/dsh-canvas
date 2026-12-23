@@ -32,6 +32,17 @@ export const STRICT_CANVAS_CSP = "default-src 'self'; script-src 'self'; style-s
   + "worker-src 'self' blob:; frame-src 'self'; frame-ancestors 'self'; "
   + "base-uri 'none'; form-action 'none'; object-src 'none'"
 
+const LOOPBACK_HOST_PATTERN = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/iu
+
+export function requireOwnerPeer(res, peer) {
+  if (peer?.principal?.kind === 'owner') return true
+  sendJson(res, peer === undefined ? 401 : 403, {
+    code: peer === undefined ? 'unauthorized' : 'forbidden',
+    message: peer === undefined ? '需要已认证的 DSH 会话。' : '需要 owner 权限。',
+  })
+  return false
+}
+
 export function sameOriginMutationGuard(headerName) {
   return (req, res) => {
     const reject = message => {
@@ -52,7 +63,12 @@ export function sameOriginMutationGuard(headerName) {
     }
     if (req.headers.origin !== undefined) {
       try {
-        if (new URL(String(req.headers.origin)).host !== String(req.headers.host ?? '')) {
+        const originUrl = new URL(String(req.headers.origin))
+        const host = String(req.headers.host ?? '')
+        const isDesktopAppOrigin = originUrl.protocol === 'dsh-app:'
+          && originUrl.host === 'app'
+          && LOOPBACK_HOST_PATTERN.test(host)
+        if (!isDesktopAppOrigin && originUrl.host !== host) {
           throw new Error('origin')
         }
       } catch {

@@ -19,7 +19,11 @@ test('@jonge/dsh-excalidraw exports both named and default Cordis plugin metadat
   assert.deepEqual(inject, ['tools', 'agents'])
 
   const yml = await readFile(join(root, 'cordis.patch.yml'), 'utf8')
+  const server = await readFile(join(root, 'src', 'plugin.js'), 'utf8')
   assert.match(yml, /@jonge\/dsh-excalidraw/)
+  assert.doesNotMatch(server, /requestRejection/)
+  assert.match(server, /auth:\s*'required'/)
+  assert.match(server, /requireOwnerPeer/)
 })
 
 test('ExcalidrawCanvasService creates valid v2 scenes for all 5 diagram types', async () => {
