@@ -142,6 +142,16 @@ test('dsh-excalidraw client matches DSH turn-tail and panel host contracts', asy
   assert.doesNotMatch(client, /data-excalidraw-header-action/u)
   assert.match(client, /loadedRevisionRef/u)
   assert.match(client, /registerSelectionSyncController/u)
+  assert.doesNotMatch(client, /conversation\.input\.dock/u)
+  assert.match(client, /\[data-composer-card\]/u)
+  assert.match(client, /data-excalidraw-selection-dock/u)
+  assert.match(client, /createPortal/u)
+  assert.match(client, /\[data-message-bubble\]/u)
+  assert.match(client, /bubble\.prepend\(label\)/u)
+  assert.match(client, /useClearSelectionOnSend/u)
+  assert.match(client, /flushDeferredClearSync/u)
+  assert.match(client, /clearSelection/u)
+  assert.doesNotMatch(client, /selection:\s*fresh\.selection\?\.elements/u)
 })
 
 test('excalidraw_create accepts note label alias and edge kind', async () => {

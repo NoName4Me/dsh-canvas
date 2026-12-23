@@ -145,11 +145,11 @@ flowchart LR
 ## 8. DSH 插件运行时与独立打包契约
 
 1. **导出契约**：每个插件 `plugin.js` 必须同时提供命名导出（`name`、`inject`、`apply`）与默认导出（`export default { name, inject, apply }`），以兼容 Cordis 不同加载方式。
-2. **前端槽位**：使用 `window.__ModuleLoader__.load({ id, factory })` 注册 6 个槽位：
+2. **前端槽位**：使用 `window.__ModuleLoader__.load({ id, factory })` 注册 5 个槽位（并挂载输入框内选区条与消息气泡角标）：
    - `main`（主分栏面板）
    - `<plugin>.conversation`（右侧原生会话槽位）
    - `conversation.chat.turnTail`（回合卡片入口）
-   - `conversation.input.dock`（输入框上方选区条）
+   - 输入框内选区条（通过 portal 挂载在 `[data-composer-card]` 内）与已发送选区角标（挂载在 `[data-message-bubble]` 内），不再使用独立的 `conversation.input.dock` 槽位
    - `tool.call.toolview`（工具调用卡片）
    - `conversation.session.header.actions`（会话头部入口，`dsh-drawio` 使用 `order: 20`，`dsh-excalidraw` 使用 `order: 21`）
 3. **同源离线与安全策略**：

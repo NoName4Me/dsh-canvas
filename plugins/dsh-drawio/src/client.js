@@ -4,6 +4,9 @@ window.__ModuleLoader__.load({
     var module = { exports: {} };
     var exports = module.exports;
     const React = require('react');
+    const ReactDOM = (() => {
+      try { return require('react-dom'); } catch { return null; }
+    })();
     const h = React.createElement;
     const PANEL_ID = 'dsh-drawio';
     const CHAT_SLOT = 'dsh-drawio.conversation';
@@ -54,11 +57,12 @@ window.__ModuleLoader__.load({
       .cc-drawio-chat-content [data-conversation-content] { height:100%; min-width:0; }
       .cc-drawio-chat-content [data-conversation-scroll] { min-height:0; overflow-y:auto; }
       .cc-drawio-chat-content [data-composer-seat] { position:sticky; bottom:0; flex:none; }
-      .cc-drawio-selection-dock { display:flex; padding:0 4px 6px; }
+      .cc-drawio-selection-dock { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:0 10px 0 8px; margin-top:-2px; margin-bottom:-4px; }
       .cc-drawio-selection-chip, .cc-drawio-sent-selection { display:inline-flex; min-width:0; max-width:100%;
-        align-items:center; gap:6px; padding:3px 4px 3px 10px; border:1px solid #a7bca8;
+        box-sizing:border-box; align-items:center; gap:6px; padding:3px 4px 3px 10px; border:1px solid #a7bca8;
         border-radius:5px; color:#254b31; background:#edf6ed; font-size:12px; line-height:1.4; }
-      .cc-drawio-sent-selection { display:flex; width:max-content; margin:5px 16px 0 auto; padding:4px 8px; }
+      .cc-drawio-sent-selection { display:flex; width:max-content; margin:5px 16px 0 auto; padding:4px 8px; user-select:none; }
+      [data-message-bubble] > .cc-drawio-sent-selection { max-width:calc(100% + 8px); margin:-4px 0 6px -8px; padding:2px 8px; white-space:nowrap; }
       .cc-drawio-selection-chip > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .cc-drawio-selection-chip button { flex:none; display:grid; place-items:center; width:26px; height:26px;
         border:0; border-radius:5px; background:transparent; color:inherit; cursor:pointer; }
@@ -94,6 +98,15 @@ window.__ModuleLoader__.load({
         .cc-drawio-meta { margin-left:0; margin-right:auto; }
       }
     `;
+
+    function ensureStyles() {
+      if (typeof document === 'undefined' || !document.head) return;
+      if (document.querySelector('style[data-dsh-drawio-css]') !== null) return;
+      const style = document.createElement('style');
+      style.dataset.dshDrawioCss = '';
+      style.textContent = CSS;
+      document.head.appendChild(style);
+    }
 
     function boundedBoard(value) {
       if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
@@ -525,6 +538,8 @@ window.__ModuleLoader__.load({
       const graphListenersRef = React.useRef([]);
       const selectionRef = React.useRef([]);
       const selectionSyncedRef = React.useRef(false);
+      const deferredClearSyncRef = React.useRef(false);
+      const suppressingGraphClearRef = React.useRef(false);
       const pendingRestoreRef = React.useRef(undefined);
       const selectionTimerRef = React.useRef(undefined);
       const selectionQueueRef = React.useRef(Promise.resolve());
@@ -632,10 +647,16 @@ window.__ModuleLoader__.load({
       }, [persistSelection, report]);
 
       const emitGraphSelection = React.useCallback(() => {
+        if (suppressingGraphClearRef.current) return;
         const graph = graphRef.current;
         const windowValue = graphWindowRef.current;
         if (graph === undefined || windowValue === undefined) return;
         const cells = graphSelectionCells(windowValue, graph);
+        if (cells.length > 0) {
+          deferredClearSyncRef.current = false;
+        } else if (deferredClearSyncRef.current) {
+          return;
+        }
         saveSelection(cells);
       }, [saveSelection]);
 
@@ -696,6 +717,42 @@ window.__ModuleLoader__.load({
         return syncPromise;
       }, [requestSelectionExport, saveSelection]);
 
+      const clearSelection = React.useCallback(({ deferSync = false } = {}) => {
+        if (selectionTimerRef.current !== undefined) clearTimeout(selectionTimerRef.current);
+        selectionTimerRef.current = undefined;
+        pendingRestoreRef.current = undefined;
+        selectionRef.current = [];
+        onStatus(value => ({
+          ...value,
+          selection: [],
+        }));
+        if (deferSync) {
+          deferredClearSyncRef.current = true;
+          selectionSyncedRef.current = false;
+          selectionSyncDirtyRef.current = true;
+          suppressingGraphClearRef.current = true;
+          try {
+            if (graphRef.current !== undefined) graphRef.current.clearSelection();
+          } finally {
+            suppressingGraphClearRef.current = false;
+          }
+          return;
+        }
+        deferredClearSyncRef.current = false;
+        const graph = graphRef.current;
+        if (graph !== undefined) graph.clearSelection();
+        else postToFrame(iframeRef.current?.contentWindow, { action: 'resetEditor' });
+        void requestSelectionSync().catch(() => undefined);
+      }, [onStatus, requestSelectionSync]);
+
+      const flushDeferredClearSync = React.useCallback(() => {
+        if (!deferredClearSyncRef.current) return;
+        deferredClearSyncRef.current = false;
+        if (selectionRef.current.length === 0) {
+          void saveSelection([], { immediate: true }).catch(() => undefined);
+        }
+      }, [saveSelection]);
+
       const attachSelectionGestures = React.useCallback(() => {
         gestureCleanupRef.current?.();
         gestureCleanupRef.current = undefined;
@@ -703,6 +760,14 @@ window.__ModuleLoader__.load({
         const documentValue = frame?.document;
         if (documentValue === undefined) return;
         const onGesture = () => {
+          if (deferredClearSyncRef.current) {
+            if (graphRef.current !== undefined && graphWindowRef.current !== undefined) {
+              if (graphSelectionCells(graphWindowRef.current, graphRef.current).length === 0) return;
+              deferredClearSyncRef.current = false;
+            } else {
+              return;
+            }
+          }
           selectionSyncDirtyRef.current = true;
           if (gestureTimerRef.current !== undefined) clearTimeout(gestureTimerRef.current);
           gestureTimerRef.current = window.setTimeout(() => {
@@ -1001,34 +1066,35 @@ window.__ModuleLoader__.load({
         controllerRef.current = {
           exportCurrent: exportDrawio,
           reloadLatest: () => refreshBoard({ preserveSelection: false }),
-          clearSelection: () => {
-            pendingRestoreRef.current = undefined;
-            const graph = graphRef.current;
-            if (graph !== undefined) graph.clearSelection();
-            else postToFrame(iframeRef.current?.contentWindow, { action: 'resetEditor' });
-            void requestSelectionSync().catch(() => undefined);
-          },
+          clearSelection: () => clearSelection({ deferSync: false }),
         };
         return () => {
           controllerRef.current = undefined;
         };
-      }, [controllerRef, exportDrawio, refreshBoard, requestSelectionSync]);
+      }, [clearSelection, controllerRef, exportDrawio, refreshBoard]);
 
       React.useEffect(() => {
         const controller = {
+          hasSelection() {
+            return selectionRef.current.length > 0;
+          },
+          clearSelection,
+          flushDeferredClearSync,
           hasUnsyncedSelection() {
             return protocolReadyRef.current && (selectionRef.current.length > 0
               || selectionSyncDirtyRef.current
               || selectionSyncPromiseRef.current !== undefined
-              || selectionTimerRef.current !== undefined);
+              || selectionTimerRef.current !== undefined
+              || deferredClearSyncRef.current);
           },
           ensureCurrentSelection() {
+            deferredClearSyncRef.current = false;
             return requestSelectionSync();
           },
         };
         registerSelectionSyncController(board.sessionId, board.boardId, controller);
         return () => unregisterSelectionSyncController(board.sessionId, controller);
-      }, [board.boardId, board.sessionId, requestSelectionSync]);
+      }, [board.boardId, board.sessionId, clearSelection, flushDeferredClearSync, requestSelectionSync]);
 
       React.useEffect(() => {
         const mountedBoard = { ...board };
@@ -1112,6 +1178,10 @@ window.__ModuleLoader__.load({
             if (graphRef.current !== undefined) {
               report('正在同步选区');
               window.setTimeout(restoreGraphSelection, 0);
+              if (!deferredClearSyncRef.current && !selectionSyncedRef.current
+                && selectionRef.current.length === 0 && !pendingRestoreRef.current?.length) {
+                void saveSelection([], { immediate: true }).catch(() => undefined);
+              }
             } else {
               report('画布已加载', '等待即时选区接口');
             }
@@ -1151,6 +1221,7 @@ window.__ModuleLoader__.load({
         if (fallbackTimerRef.current !== undefined) clearInterval(fallbackTimerRef.current);
         fallbackTimerRef.current = window.setInterval(() => {
           if (disposedRef.current || graphRef.current !== undefined) return;
+          if (deferredClearSyncRef.current) return;
           void requestSelectionSync().catch(() => undefined);
         }, FALLBACK_SELECTION_POLL_MS);
         return () => {
@@ -1181,20 +1252,57 @@ window.__ModuleLoader__.load({
       return props.renderSlot('conversation.session', { view: 'chat' });
     }
 
-    function DrawioSelectionDock() {
-      const context = React.useContext(CanvasSelection);
-      if (!context?.cells.length) return null;
-      const { cells, clear } = context;
-      return h('div', { className: 'cc-drawio-selection-dock' },
-        h('div', { className: 'cc-drawio-selection-chip' },
-          h('span', { role: 'status' }, `画布选区 · ${cells.length} 个图元`),
-          h('button', { type: 'button', onClick: clear, 'aria-label': '清除画布选区', title: '清除选区' },
-            h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
-              h('path', { d: 'm4 4 8 8m0-8-8 8', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
-            ),
+    function DrawioSelectionChip({ cells, clear }) {
+      return h('div', { className: 'cc-drawio-selection-chip' },
+        h('span', { role: 'status' }, `画布选区 · ${cells.length} 个图元`),
+        h('button', { type: 'button', onClick: clear, 'aria-label': '清除画布选区', title: '清除选区' },
+          h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+            h('path', { d: 'm4 4 8 8m0-8-8 8', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
           ),
         ),
       );
+    }
+
+    function useComposerSelectionDock(chatRootRef, hasSelection) {
+      const hostElRef = React.useRef(null);
+      const [dockHost, setDockHost] = React.useState(null);
+      React.useEffect(() => {
+        const root = chatRootRef.current;
+        if (root === null || !hasSelection || typeof document === 'undefined') {
+          hostElRef.current?.remove();
+          setDockHost(null);
+          return undefined;
+        }
+        const ensureHost = () => {
+          const card = root.querySelector('[data-composer-card]');
+          if (card === null) {
+            hostElRef.current?.remove();
+            setDockHost(current => current === null ? current : null);
+            return;
+          }
+          let host = hostElRef.current;
+          if (host === null) {
+            host = document.createElement('div');
+            host.className = 'cc-drawio-selection-dock';
+            host.dataset.drawioSelectionDock = '';
+            hostElRef.current = host;
+          }
+          const inputAnchor = [...card.children]
+            .find(child => child !== host && child.querySelector('[data-composer-input]') !== null) ?? null;
+          if (host.parentElement !== card || (inputAnchor !== null && host.nextElementSibling !== inputAnchor)) {
+            card.insertBefore(host, inputAnchor);
+          }
+          setDockHost(current => current === host ? current : host);
+        };
+        ensureHost();
+        const observer = new MutationObserver(ensureHost);
+        observer.observe(root, { childList: true, subtree: true });
+        return () => {
+          observer.disconnect();
+          hostElRef.current?.remove();
+        };
+      }, [chatRootRef, hasSelection]);
+      return dockHost;
     }
 
     function sentSelectionCounts(snapshot) {
@@ -1218,43 +1326,147 @@ window.__ModuleLoader__.load({
       return counts;
     }
 
-    function useSentSelectionBadges(useChat, rootRef) {
+    function latestNodeSeq(snapshot, predicate) {
+      let max = -1;
+      for (const node of snapshot.nodes.values()) {
+        if (!predicate(node)) continue;
+        const seq = node.data?.seq;
+        if (typeof seq === 'number' && seq > max) max = seq;
+      }
+      return max;
+    }
+
+    function useClearSelectionOnSend(sessionId, session, useChat) {
+      const prevRef = React.useRef({
+        sessionId: undefined,
+        running: false,
+        userSeq: -1,
+        contextSeq: -1,
+        pendingIds: new Set(),
+      });
+      const timerRef = React.useRef(undefined);
+      const snapshot = useChat(value => value);
+      const userSeq = latestNodeSeq(snapshot, node => node?.kind === 'user' || node?.kind === 'steering');
+      const contextSeq = latestNodeSeq(snapshot, node => node?.kind === 'context' && node.data?.source?.kind === PANEL_ID);
+      const running = session?.running === true;
+      const pendingList = Array.isArray(session?.pendingSubmissions)
+        ? session.pendingSubmissions
+          .filter(item => item?.placement !== 'queued' && typeof item?.requestId === 'string')
+          .map(item => item.requestId)
+        : [];
+      const pendingKey = pendingList.join('\0');
+      React.useEffect(() => {
+        const pendingIds = new Set(pendingKey === '' ? [] : pendingKey.split('\0'));
+        const prev = prevRef.current;
+        if (prev.sessionId !== sessionId) {
+          if (timerRef.current !== undefined) {
+            clearTimeout(timerRef.current);
+            timerRef.current = undefined;
+          }
+          prevRef.current = { sessionId, running, userSeq, contextSeq, pendingIds };
+          return;
+        }
+        const hasNewPending = [...pendingIds].some(id => !prev.pendingIds.has(id));
+        const hasNewUser = userSeq > prev.userSeq;
+        const hasNewContext = contextSeq > prev.contextSeq;
+        const startedRunning = !prev.running && running;
+        const stoppedRunning = prev.running && !running;
+        prevRef.current = { sessionId, running, userSeq, contextSeq, pendingIds };
+        const controller = currentSelectionSyncController(sessionId);
+        if (hasNewPending || hasNewUser || startedRunning) {
+          if (controller?.hasSelection?.() === true) {
+            if (hasNewContext) {
+              if (timerRef.current !== undefined) {
+                clearTimeout(timerRef.current);
+                timerRef.current = undefined;
+              }
+              controller.clearSelection({ deferSync: false });
+            } else {
+              controller.clearSelection({ deferSync: true });
+              if (timerRef.current !== undefined) clearTimeout(timerRef.current);
+              timerRef.current = window.setTimeout(() => {
+                timerRef.current = undefined;
+                currentSelectionSyncController(sessionId)?.flushDeferredClearSync?.();
+              }, 2500);
+            }
+          }
+        }
+        if (hasNewContext || stoppedRunning) {
+          if (timerRef.current !== undefined) {
+            clearTimeout(timerRef.current);
+            timerRef.current = undefined;
+          }
+          controller?.flushDeferredClearSync?.();
+        }
+      }, [sessionId, running, userSeq, contextSeq, pendingKey]);
+      React.useEffect(() => () => {
+        if (timerRef.current !== undefined) {
+          clearTimeout(timerRef.current);
+          timerRef.current = undefined;
+        }
+      }, []);
+    }
+
+    function useSentSelectionBadges(useChat, rootRefOrSessionId) {
       const snapshot = useChat(value => value);
       React.useEffect(() => {
-        const root = rootRef.current;
-        if (root === null) return undefined;
+        const isRef = typeof rootRefOrSessionId === 'object' && rootRefOrSessionId !== null;
+        const sessionId = typeof rootRefOrSessionId === 'string' ? rootRefOrSessionId : null;
+        const observeTarget = isRef
+          ? rootRefOrSessionId.current
+          : (typeof document !== 'undefined' ? document.body : null);
+        if (observeTarget === null || observeTarget === undefined) return undefined;
         const counts = sentSelectionCounts(snapshot);
+        const collectRoots = () => {
+          if (isRef) return rootRefOrSessionId.current !== null ? [rootRefOrSessionId.current] : [];
+          if (sessionId === null || typeof document === 'undefined') return [];
+          return [...document.querySelectorAll('[data-conversation-session]')]
+            .filter(el => el.getAttribute('data-conversation-session') === sessionId);
+        };
         const update = () => {
-          for (const row of root.querySelectorAll('[data-chat-flow-kind="user"],[data-chat-flow-kind="steering"]')) {
-            const count = counts.get(row.getAttribute('data-chat-node-key'));
-            const badge = row.querySelector(':scope > [data-drawio-sent-selection]');
-            if (count === undefined) {
-              badge?.remove();
-              continue;
+          for (const root of collectRoots()) {
+            for (const row of root.querySelectorAll('[data-chat-flow-kind="user"],[data-chat-flow-kind="steering"]')) {
+              const count = counts.get(row.getAttribute('data-chat-node-key'));
+              const badge = row.querySelector('[data-drawio-sent-selection]');
+              if (count === undefined) {
+                badge?.remove();
+                continue;
+              }
+              const bubble = row.querySelector('[data-message-bubble]');
+              const target = bubble ?? row;
+              if (badge !== null && badge.parentElement === target
+                && badge.dataset.drawioSentSelection === String(count)) continue;
+              const label = badge ?? document.createElement('span');
+              label.className = 'cc-drawio-sent-selection';
+              label.dataset.drawioSentSelection = String(count);
+              label.textContent = `画布选区 · ${count} 个图元`;
+              if (label.parentElement !== target) {
+                if (bubble !== null) bubble.prepend(label);
+                else row.append(label);
+              }
             }
-            if (badge?.dataset.drawioSentSelection === String(count)) continue;
-            const label = badge ?? document.createElement('span');
-            label.className = 'cc-drawio-sent-selection';
-            label.dataset.drawioSentSelection = String(count);
-            label.textContent = `画布选区 · ${count} 个图元`;
-            if (badge === null) row.append(label);
           }
         };
         update();
         const observer = new MutationObserver(update);
-        observer.observe(root, { childList: true, subtree: true });
+        observer.observe(observeTarget, { childList: true, subtree: true });
         return () => observer.disconnect();
-      }, [snapshot, rootRef]);
+      }, [snapshot, rootRefOrSessionId]);
     }
 
     function DrawioConversationSlotPanel(props) {
       useAutoCanvas(props, props.selectPanel, true);
       useLegacyCanvasLink(props, props.selectPanel);
+      React.useEffect(() => { ensureStyles(); }, []);
       const session = props.useSession(value => value);
       const conversation = props.useConversation(value => value);
       const input = props.useInput(value => value);
+      const selection = React.useContext(CanvasSelection);
       const [sendError, setSendError] = React.useState('');
       const chatRootRef = React.useRef(null);
+      const hasSelection = Array.isArray(selection?.cells) && selection.cells.length > 0;
+      const dockHost = useComposerSelectionDock(chatRootRef, hasSelection);
+      useClearSelectionOnSend(props.sessionId, session, props.useChat);
       useSentSelectionBadges(props.useChat, chatRootRef);
       const submitBarrierRef = React.useRef(false);
       const currentDraft = input?.draft ?? '';
@@ -1271,8 +1483,9 @@ window.__ModuleLoader__.load({
         if (props.inputActions === undefined) return undefined;
         const onSubmitGesture = event => {
           const target = event.target;
-          if (!(target instanceof Element)
-            || target.closest('[data-dsh-drawio]') === null
+          if (!(target instanceof Element)) return;
+          if (target.closest('[data-drawio-selection-dock]') !== null) return;
+          if (target.closest('[data-dsh-drawio]') === null
             || !canGateCanvasSubmit(event, input, session, currentDraft)) return;
           if (event.type === 'keydown') {
             if (event.key !== 'Enter' || target.closest('[data-composer-input][contenteditable=true]') === null) {
@@ -1325,6 +1538,12 @@ window.__ModuleLoader__.load({
           { variant: 'embedded', phase, hero },
           { slots: { views: FixedChatConversationView } },
         ),
+        dockHost !== null && hasSelection && ReactDOM?.createPortal
+          ? ReactDOM.createPortal(
+            h(DrawioSelectionChip, { cells: selection.cells, clear: selection.clear }),
+            dockHost,
+          )
+          : null,
       );
     }
 
@@ -1552,7 +1771,7 @@ window.__ModuleLoader__.load({
             ) : h(CanvasSelection.Provider, {
               value: {
                 cells: board === undefined ? [] : status.selection,
-                clear: () => editorControllerRef.current?.clearSelection(),
+                clear: () => editorControllerRef.current?.clearSelection({ deferSync: false }),
               },
             }, h(props.SessionProvider, { session: reference },
               props.renderSlot(CHAT_SLOT, {}),
@@ -1565,8 +1784,10 @@ window.__ModuleLoader__.load({
     }
 
     function DrawioSessionObserver(props) {
+      React.useEffect(() => { ensureStyles(); }, []);
       useAutoCanvas(props, props.selectPanel);
       useLegacyCanvasLink(props, props.selectPanel);
+      useSentSelectionBadges(props.useChat, props.sessionId);
       return null;
     }
 
@@ -1696,11 +1917,6 @@ window.__ModuleLoader__.load({
           name: 'conversation.chat.turnTail',
           id: PANEL_ID,
         }, props => h(DrawioTurnCard, { ...props, selectPanel })));
-
-        ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
-          name: 'conversation.input.dock',
-          id: PANEL_ID,
-        }, DrawioSelectionDock));
 
         ctx.slots.inject('main', function* () {
           yield ctx.slots.register({
