@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.stage/
+drawio/
+editor/
+*.tgz
+!plugins/dsh-drawio/vendor/*.tgz
+.DS_Store

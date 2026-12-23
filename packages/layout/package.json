@@ -1,0 +1,39 @@
+{
+  "name": "@jonge/dsh-canvas-layout",
+  "version": "0.1.0",
+  "description": "CJK-aware text metrics, ELK compound layout, and deterministic sequence/mindmap/whiteboard layouts for dsh-canvas.",
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "@jonge/dsh-canvas-ir": "workspace:*",
+    "@jonge/dsh-canvas-theme": "workspace:*",
+    "elkjs": "^0.9.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NoName4Me/dsh-canvas.git",
+    "directory": "packages/layout"
+  },
+  "homepage": "https://github.com/NoName4Me/dsh-canvas#readme",
+  "bugs": {
+    "url": "https://github.com/NoName4Me/dsh-canvas/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "author": "NoName4Me",
+  "license": "MIT"
+}

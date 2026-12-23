@@ -1,0 +1,28 @@
+{
+  "type": "flowchart",
+  "title": "报销审批流程 / Expense Approval",
+  "description": "包含阶段分组、决策分支、正常归档与驳回提示。",
+  "theme": "editorial",
+  "direction": "TB",
+  "groups": [
+    { "id": "phase-review", "label": "审核阶段 / Review" }
+  ],
+  "nodes": [
+    { "id": "start", "label": "提交报销单", "role": "start" },
+    { "id": "check", "label": "发票是否合规？", "role": "decision", "groupId": "phase-review" },
+    { "id": "amount", "label": "金额 > ¥5000？", "role": "decision", "groupId": "phase-review" },
+    { "id": "cfo", "label": "财务总监审批", "role": "process", "groupId": "phase-review" },
+    { "id": "reject", "label": "驳回并补传票据", "role": "warning" },
+    { "id": "pay", "label": "出纳打款归档", "role": "outcome" },
+    { "id": "end", "label": "流程结束", "role": "end" }
+  ],
+  "edges": [
+    { "id": "e1", "source": "start", "target": "check" },
+    { "id": "e2", "source": "check", "target": "reject", "label": "否" },
+    { "id": "e3", "source": "check", "target": "amount", "label": "是" },
+    { "id": "e4", "source": "amount", "target": "cfo", "label": "是" },
+    { "id": "e5", "source": "amount", "target": "pay", "label": "否" },
+    { "id": "e6", "source": "cfo", "target": "pay", "label": "通过" },
+    { "id": "e7", "source": "pay", "target": "end" }
+  ]
+}

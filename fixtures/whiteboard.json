@@ -1,0 +1,23 @@
+{
+  "type": "whiteboard",
+  "title": "技术方案脑暴 / Architecture Brainstorm",
+  "theme": "warm",
+  "groups": [
+    { "id": "zone-pain", "label": "痛点分析" },
+    { "id": "zone-idea", "label": "核心解法" }
+  ],
+  "nodes": [
+    { "id": "p1", "label": "LLM 不擅长心算坐标", "groupId": "zone-pain" },
+    { "id": "p2", "label": "双插件容易抢意图", "groupId": "zone-pain" },
+    { "id": "i1", "label": "中间层 IR + ELK 排版", "groupId": "zone-idea", "role": "outcome" },
+    { "id": "i2", "label": "工具描述互斥 + 会话粘性", "groupId": "zone-idea", "role": "outcome" }
+  ],
+  "edges": [
+    { "id": "e1", "source": "p1", "target": "i1", "label": "解耦" },
+    { "id": "e2", "source": "p2", "target": "i2", "label": "约束" }
+  ],
+  "notes": [
+    { "id": "n1", "text": "优先保证中文换行不溢出", "targetId": "i1", "role": "sticky" },
+    { "id": "n2", "text": "离线打包禁止残留 workspace:*", "role": "sticky" }
+  ]
+}

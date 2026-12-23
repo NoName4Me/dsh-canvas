@@ -1,0 +1,23 @@
+{
+  "type": "sequence",
+  "title": "OAuth2 登录回调时序 / OAuth2 Callback",
+  "theme": "technical",
+  "groups": [
+    { "id": "auth-check", "label": "alt 校验授权码" }
+  ],
+  "participants": [
+    { "id": "user", "label": "用户 User", "role": "actor" },
+    { "id": "app", "label": "Web 应用", "role": "client" },
+    { "id": "idp", "label": "认证中心 IdP", "role": "external" },
+    { "id": "db", "label": "会话存储 Redis", "role": "storage" }
+  ],
+  "messages": [
+    { "id": "m1", "from": "user", "to": "app", "label": "点击登录", "kind": "sync" },
+    { "id": "m2", "from": "app", "to": "idp", "label": "跳转授权页面", "kind": "sync" },
+    { "id": "m3", "from": "idp", "to": "app", "label": "回调返回 code", "kind": "reply" },
+    { "id": "m4", "from": "app", "to": "app", "label": "校验 state 防 CSRF", "kind": "self", "groupId": "auth-check" },
+    { "id": "m5", "from": "app", "to": "idp", "label": "code 换取 access_token", "kind": "sync", "groupId": "auth-check" },
+    { "id": "m6", "from": "app", "to": "db", "label": "写入 Session", "kind": "async" },
+    { "id": "m7", "from": "app", "to": "user", "label": "返回登录态", "kind": "reply" }
+  ]
+}

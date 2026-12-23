@@ -1,0 +1,28 @@
+{
+  "type": "architecture",
+  "title": "微服务平台架构 / Microservice Platform",
+  "theme": "technical",
+  "direction": "LR",
+  "groups": [
+    { "id": "vpc", "label": "生产 VPC" },
+    { "id": "svc-layer", "label": "核心服务层", "parentId": "vpc" },
+    { "id": "data-layer", "label": "数据存储层", "parentId": "vpc" }
+  ],
+  "nodes": [
+    { "id": "web", "label": "Web / Mobile", "role": "client" },
+    { "id": "gw", "label": "API Gateway", "role": "gateway", "groupId": "vpc" },
+    { "id": "order", "label": "订单服务 Order", "role": "service", "groupId": "svc-layer" },
+    { "id": "pay", "label": "支付服务 Payment", "role": "service", "groupId": "svc-layer" },
+    { "id": "mq", "label": "Kafka 消息总线", "role": "queue", "groupId": "data-layer" },
+    { "id": "pg", "label": "PostgreSQL 主库", "role": "storage", "groupId": "data-layer" },
+    { "id": "ext", "label": "第三方支付渠道", "role": "external" }
+  ],
+  "edges": [
+    { "id": "e1", "source": "web", "target": "gw", "label": "HTTPS" },
+    { "id": "e2", "source": "gw", "target": "order" },
+    { "id": "e3", "source": "order", "target": "pg", "label": "事务写入" },
+    { "id": "e4", "source": "order", "target": "mq", "label": "订单事件", "lineStyle": "dashed" },
+    { "id": "e5", "source": "mq", "target": "pay", "lineStyle": "dashed" },
+    { "id": "e6", "source": "pay", "target": "ext", "label": "Webhook" }
+  ]
+}

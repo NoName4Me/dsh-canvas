@@ -1,0 +1,16 @@
+{
+  "type": "mindmap",
+  "title": "dsh-canvas 产品规划 / Roadmap",
+  "theme": "warm",
+  "nodes": [
+    { "id": "root", "label": "dsh-canvas 多画布平台", "role": "topic" },
+    { "id": "core", "label": "共享底座 @jonge/dsh-canvas-*", "parentId": "root", "role": "subtopic" },
+    { "id": "ir", "label": "语义图 IR", "parentId": "core" },
+    { "id": "layout", "label": "CJK 感知自动布局", "parentId": "core" },
+    { "id": "theme", "label": "四套克制视觉主题", "parentId": "core" },
+    { "id": "plugins", "label": "独立画布插件", "parentId": "root", "role": "subtopic" },
+    { "id": "drawio", "label": "dsh-drawio 工程图", "parentId": "plugins" },
+    { "id": "excal", "label": "dsh-excalidraw 白板", "parentId": "plugins" },
+    { "id": "future", "label": "未来扩展 Mermaid / Flow", "parentId": "plugins" }
+  ]
+}

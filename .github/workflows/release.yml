@@ -1,0 +1,54 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm build
+      - name: Generate release notes
+        id: notes
+        shell: bash
+        run: |
+          DRAWIO_TGZ=$(basename plugins/dsh-drawio/dist/*.tgz)
+          EXCAL_TGZ=$(basename plugins/dsh-excalidraw/dist/*.tgz)
+          TAG="${GITHUB_REF_NAME}"
+          BASE_URL="https://github.com/NoName4Me/dsh-canvas/releases/download/${TAG}"
+          {
+            echo "## 安装命令（零配置直链）"
+            echo ""
+            echo "### @jonge/dsh-drawio（正式工程图表）"
+            echo '```bash'
+            echo "dsh plugin --profile web add ${BASE_URL}/${DRAWIO_TGZ}"
+            echo '```'
+            echo ""
+            echo "### @jonge/dsh-excalidraw（轻快白板草图）"
+            echo '```bash'
+            echo "dsh plugin --profile web add ${BASE_URL}/${EXCAL_TGZ}"
+            echo '```'
+            echo ""
+            echo "产物均已内联全部 \`@jonge/dsh-canvas-*\` 共享包、\`elkjs\` 与本地离线编辑器资产（无 \`workspace:*\` 残留，无需配置 \`.npmrc\` 或 Token）。"
+          } > release-notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            plugins/dsh-drawio/dist/*.tgz
+            plugins/dsh-excalidraw/dist/*.tgz
+          body_path: release-notes.md
+          generate_release_notes: true

@@ -1,0 +1,37 @@
+{
+  "name": "dsh-canvas",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Multi-canvas collaborative diagramming monorepo for DeepSeek Harness (DSH).",
+  "author": "NoName4Me",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NoName4Me/dsh-canvas.git"
+  },
+  "homepage": "https://github.com/NoName4Me/dsh-canvas#readme",
+  "bugs": {
+    "url": "https://github.com/NoName4Me/dsh-canvas/issues"
+  },
+  "packageManager": "pnpm@10.34.7",
+  "engines": {
+    "node": ">=22",
+    "pnpm": ">=10"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:prepare": "node scripts/dev.mjs --once --no-install",
+    "dev:link": "node scripts/dev.mjs --once --no-boot",
+    "test": "pnpm test:packages && pnpm test:plugins && pnpm test:fixtures",
+    "test:packages": "pnpm --filter \"@jonge/dsh-canvas-*\" test",
+    "test:plugins": "pnpm --filter \"@jonge/dsh-drawio\" --filter \"@jonge/dsh-excalidraw\" test",
+    "test:fixtures": "node --test fixtures/regression.test.js",
+    "build": "pnpm build:drawio && pnpm build:excalidraw",
+    "build:drawio": "pnpm --filter \"@jonge/dsh-drawio\" build",
+    "build:excalidraw": "pnpm --filter \"@jonge/dsh-excalidraw\" build"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}
