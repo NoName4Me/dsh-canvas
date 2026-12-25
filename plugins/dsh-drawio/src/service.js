@@ -11,11 +11,13 @@ import {
   DEFAULT_BOARD_ID,
   boundedIdentifier,
   canvasError,
+  checkNotModified,
   createSessionBoardStore,
   executionSession,
   finiteInteger,
   messageOf,
   readJsonBody,
+  recordActiveEngine,
   sendJson,
 } from '@jonge/dsh-canvas-kit'
 import { layoutDiagram } from '@jonge/dsh-canvas-layout'
@@ -74,10 +76,12 @@ function boardMeta(value) {
 export class DrawioCanvasService {
   constructor({
     dataRoot,
+    activeEngineRoot = join(dataRoot, '..', 'dsh-canvas'),
     now = () => new Date().toISOString(),
     createId = randomUUID,
   }) {
     this.dataRoot = dataRoot
+    this.activeEngineRoot = activeEngineRoot
     this.now = now
     this.createId = createId
     this.store = createSessionBoardStore({
@@ -181,6 +185,7 @@ export class DrawioCanvasService {
       }
       await this.store.writeBoard(board)
       await this.store.setActive(owner, boardId, createdAt)
+      await recordActiveEngine(owner, 'drawio', boardId, createdAt, { dataRoot: this.activeEngineRoot })
       return this.toolResult(board, { diagramType: laid.type })
     })
   }
@@ -190,7 +195,9 @@ export class DrawioCanvasService {
     const board = await this.store.readBoard(boardId)
     this.store.assertOwner(board, owner)
     return await this.store.withLock(`session:${owner}`, async () => {
-      await this.store.setActive(owner, board.boardId, this.now())
+      const updatedAt = this.now()
+      await this.store.setActive(owner, board.boardId, updatedAt)
+      await recordActiveEngine(owner, 'drawio', board.boardId, updatedAt, { dataRoot: this.activeEngineRoot })
       return this.toolResult(board)
     })
   }
@@ -524,7 +531,7 @@ export class DrawioCanvasService {
       },
       {
         name: 'drawio_edit',
-        description: '按稳定 cellIds 或结构变更原子修改同一张 draw.io 原图。必须传 expectedRevision 与 pageId。',
+        description: '按稳定 cellIds 或结构变更原子修改同一张 draw.io 原图。必须传 expectedRevision 与 pageId。add_node 可省略 x、y 与 width、height，服务端会自动估算尺寸并避让放置；支持可选 groupId 将新节点加入已有分组。',
         parameters: outputSchema({
           ...boardInput,
           expectedRevision: { type: 'integer' },
@@ -552,6 +559,7 @@ export class DrawioCanvasService {
                 kind: { type: 'string', enum: ['add_node', 'add_edge', 'remove_cell'] },
                 id: { type: 'string' },
                 label: { type: 'string' },
+                groupId: { type: 'string' },
                 x: { type: 'integer' },
                 y: { type: 'integer' },
                 width: { type: 'integer' },
@@ -600,10 +608,22 @@ export class DrawioCanvasService {
 
   async handle(req, res, route, url) {
     if (route === '/api/drawio/active' && ['GET', 'HEAD'].includes(req.method)) {
-      const sessionId = boundedIdentifier(url.searchParams.get('session') ?? '', 'session')
-      const board = await this.store.resolveBoard(sessionId, undefined, this.now)
-      sendJson(res, 200, { board: this.clientBoard(board) })
-      return true
+      try {
+        const sessionId = boundedIdentifier(url.searchParams.get('session') ?? '', 'session')
+        const board = await this.store.resolveBoard(sessionId, undefined, this.now)
+        const etag = `"dr-${board.boardId}-r${board.revision}"`
+        if (checkNotModified(req, res, etag)) return true
+        sendJson(res, 200, { board: this.clientBoard(board) }, { head: req.method === 'HEAD', etag })
+        return true
+      } catch (error) {
+        const status = Number(error?.status)
+        sendJson(res, Number.isInteger(status) && status >= 400 && status < 600 ? status : 500, {
+          code: error?.code ?? 'internal-error',
+          message: messageOf(error),
+          details: error?.details,
+        })
+        return true
+      }
     }
     const match = /^\/api\/drawio\/boards\/([^/]+)(\/(?:selection|activate))?$/u.exec(route)
     if (match === null) return false
@@ -615,7 +635,9 @@ export class DrawioCanvasService {
         const sessionId = boundedIdentifier(url.searchParams.get('session') ?? '', 'session')
         const board = await this.store.readBoard(boardId)
         this.store.assertOwner(board, sessionId)
-        sendJson(res, 200, { board: this.clientBoard(board) })
+        const etag = `"dr-${board.boardId}-r${board.revision}"`
+        if (checkNotModified(req, res, etag)) return true
+        sendJson(res, 200, { board: this.clientBoard(board) }, { head: req.method === 'HEAD', etag })
         return true
       }
       if (!selectionRoute && !activateRoute && req.method === 'PUT') {

@@ -1,6 +1,6 @@
 {
   "name": "@jonge/dsh-canvas-kit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Shared DSH host utilities: atomic persistence, optimistic revision locks, same-origin guards, CSP asset serving, and pre-step context helpers.",
   "type": "module",
   "main": "./src/index.js",

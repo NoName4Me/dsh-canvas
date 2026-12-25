@@ -11,12 +11,10 @@ export function layoutMindmap(doc, theme) {
       hasParent.add(node.id)
     }
   }
-  const treeEdges = []
   for (const edge of doc.edges) {
     if (nodeMap.has(edge.source) && nodeMap.has(edge.target) && !hasParent.has(edge.target)) {
       childrenMap.get(edge.source).push(edge.target)
       hasParent.add(edge.target)
-      treeEdges.push(edge)
     }
   }
 
@@ -163,7 +161,6 @@ export function layoutMindmap(doc, theme) {
       }
     }
   }
-  void treeEdges
 
   const edges = generatedEdges.map(edge => {
     const s = positions.get(edge.source)

@@ -11,11 +11,13 @@ import {
   DEFAULT_BOARD_ID,
   boundedIdentifier,
   canvasError,
+  checkNotModified,
   createSessionBoardStore,
   executionSession,
   finiteInteger,
   messageOf,
   readJsonBody,
+  recordActiveEngine,
   sendJson,
 } from '@jonge/dsh-canvas-kit'
 import { layoutDiagram } from '@jonge/dsh-canvas-layout'
@@ -72,10 +74,12 @@ function boardMeta(value) {
 export class ExcalidrawCanvasService {
   constructor({
     dataRoot,
+    activeEngineRoot = join(dataRoot, '..', 'dsh-canvas'),
     now = () => new Date().toISOString(),
     createId = randomUUID,
   }) {
     this.dataRoot = dataRoot
+    this.activeEngineRoot = activeEngineRoot
     this.now = now
     this.createId = createId
     this.store = createSessionBoardStore({
@@ -179,6 +183,7 @@ export class ExcalidrawCanvasService {
       }
       await this.store.writeBoard(board)
       await this.store.setActive(owner, boardId, createdAt)
+      await recordActiveEngine(owner, 'excalidraw', boardId, createdAt, { dataRoot: this.activeEngineRoot })
       return this.toolResult(board, { diagramType: laid.type, sketchStyle })
     })
   }
@@ -188,7 +193,9 @@ export class ExcalidrawCanvasService {
     const board = await this.store.readBoard(boardId)
     this.store.assertOwner(board, owner)
     return await this.store.withLock(`session:${owner}`, async () => {
-      await this.store.setActive(owner, board.boardId, this.now())
+      const updatedAt = this.now()
+      await this.store.setActive(owner, board.boardId, updatedAt)
+      await recordActiveEngine(owner, 'excalidraw', board.boardId, updatedAt, { dataRoot: this.activeEngineRoot })
       return this.toolResult(board)
     })
   }
@@ -513,7 +520,7 @@ export class ExcalidrawCanvasService {
       },
       {
         name: 'excalidraw_edit',
-        description: '按稳定 elementIds 或结构操作原子修改 Excalidraw 白板，必须传 expectedRevision。',
+        description: '按稳定 elementIds 或结构操作原子修改 Excalidraw 白板，必须传 expectedRevision。add_node / add_note 可省略 x、y 与 width、height，服务端会自动估算尺寸并避让放置。',
         parameters: outputSchema({
           ...boardInput,
           expectedRevision: { type: 'integer' },
@@ -551,6 +558,9 @@ export class ExcalidrawCanvasService {
                 role: { type: 'string', enum: [...NODE_ROLES] },
                 source: { type: 'string' },
                 target: { type: 'string' },
+                edgeKind: { type: 'string', enum: ['sync', 'async', 'reply', 'self'] },
+                lineStyle: { type: 'string', enum: ['solid', 'dashed', 'dotted'] },
+                bidirectional: { type: 'boolean' },
               },
               required: ['kind', 'id'],
               additionalProperties: false,
@@ -591,10 +601,22 @@ export class ExcalidrawCanvasService {
 
   async handle(req, res, route, url) {
     if (route === '/api/excalidraw/active' && ['GET', 'HEAD'].includes(req.method)) {
-      const sessionId = boundedIdentifier(url.searchParams.get('session') ?? '', 'session')
-      const board = await this.store.resolveBoard(sessionId, undefined, this.now)
-      sendJson(res, 200, { board: this.clientBoard(board) })
-      return true
+      try {
+        const sessionId = boundedIdentifier(url.searchParams.get('session') ?? '', 'session')
+        const board = await this.store.resolveBoard(sessionId, undefined, this.now)
+        const etag = `"ex-${board.boardId}-r${board.revision}"`
+        if (checkNotModified(req, res, etag)) return true
+        sendJson(res, 200, { board: this.clientBoard(board) }, { head: req.method === 'HEAD', etag })
+        return true
+      } catch (error) {
+        const status = Number(error?.status)
+        sendJson(res, Number.isInteger(status) && status >= 400 && status < 600 ? status : 500, {
+          code: error?.code ?? 'internal-error',
+          message: messageOf(error),
+          details: error?.details,
+        })
+        return true
+      }
     }
     const match = /^\/api\/excalidraw\/boards\/([^/]+)(\/(?:selection|activate))?$/u.exec(route)
     if (match === null) return false
@@ -606,7 +628,9 @@ export class ExcalidrawCanvasService {
         const sessionId = boundedIdentifier(url.searchParams.get('session') ?? '', 'session')
         const board = await this.store.readBoard(boardId)
         this.store.assertOwner(board, sessionId)
-        sendJson(res, 200, { board: this.clientBoard(board) })
+        const etag = `"ex-${board.boardId}-r${board.revision}"`
+        if (checkNotModified(req, res, etag)) return true
+        sendJson(res, 200, { board: this.clientBoard(board) }, { head: req.method === 'HEAD', etag })
         return true
       }
       if (!selectionRoute && !activateRoute && req.method === 'PUT') {

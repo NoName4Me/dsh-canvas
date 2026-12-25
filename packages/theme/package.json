@@ -1,6 +1,6 @@
 {
   "name": "@jonge/dsh-canvas-theme",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Shared semantic visual themes and draw.io / Excalidraw style mappers for dsh-canvas.",
   "type": "module",
   "main": "./src/index.js",

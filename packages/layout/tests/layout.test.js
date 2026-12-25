@@ -145,3 +145,80 @@ test('mindmap note targeting root never overlaps nodes or edge bounding boxes', 
     assert.equal(overlaps(note, edgeBox), false, `note overlaps edge ${edge.id}`)
   }
 })
+
+test('wraps Latin text on word boundaries instead of splitting mid-word', () => {
+  const box = measureTextBox('Authentication Gateway Microservice Handler', { maxWidth: 180 })
+  for (const line of box.lines) {
+    assert.ok(!line.includes('Authenti') || line.includes('Authentication'), `mid-word split in "${line}"`)
+  }
+  assert.ok(box.lines.length >= 2)
+})
+
+test('whiteboard supports nested groups, mixed explicit members, and collision-free attached notes', async () => {
+  const result = await layoutDiagram({
+    type: 'whiteboard',
+    title: '嵌套白板',
+    groups: [
+      { id: 'outer', label: '外层分区' },
+      { id: 'inner', label: '内层分区', parentId: 'outer' },
+    ],
+    nodes: [
+      { id: 'a', label: '卡片 A', groupId: 'inner', x: 50, y: 80 },
+      { id: 'b', label: '卡片 B', groupId: 'inner' },
+      { id: 'c', label: '卡片 C' },
+      { id: 'd', label: '卡片 D' },
+    ],
+    notes: [
+      { id: 'note-c', text: '附着在卡片 C 旁边', targetId: 'c' },
+      { id: 'note-d', text: '附着在卡片 D 旁边', targetId: 'd' },
+    ],
+  })
+  const outer = result.groups.find(g => g.id === 'outer')
+  const inner = result.groups.find(g => g.id === 'inner')
+  assert.ok(inner.x >= outer.x && inner.y >= outer.y)
+  assert.ok(inner.x + inner.width <= outer.x + outer.width)
+  assert.ok(inner.y + inner.height <= outer.y + outer.height)
+  assertNoSiblingOverlaps(result.nodes)
+  for (const note of result.notes) {
+    for (const node of result.nodes) {
+      assert.equal(overlaps(note, node), false, `note ${note.id} overlaps node ${node.id}`)
+    }
+  }
+})
+
+test('sequence widens gap for self-call label and measures multiline labels per line', async () => {
+  const result = await layoutDiagram({
+    type: 'sequence',
+    title: '自调用间距',
+    participants: [
+      { id: 'a', label: '服务A' },
+      { id: 'b', label: '服务B' },
+    ],
+    messages: [
+      { id: 'm1', from: 'a', to: 'a', label: '本地缓存校验与回填', kind: 'self' },
+      { id: 'm2', from: 'a', to: 'b', label: 'line1\nline2' },
+    ],
+  })
+  const lineA = result.lifelines.find(l => l.participantId === 'a')
+  const lineB = result.lifelines.find(l => l.participantId === 'b')
+  assert.ok(lineB.x - lineA.x > 180, `expected widened gap for self-call, got ${lineB.x - lineA.x}`)
+})
+
+test('explicit-coord flowchart wraps nested child groups cleanly', async () => {
+  const result = await layoutDiagram({
+    type: 'flowchart',
+    title: '嵌套显式分组',
+    groups: [
+      { id: 'parent', label: '父组' },
+      { id: 'child', label: '子组', parentId: 'parent' },
+    ],
+    nodes: [
+      { id: 'n1', label: '节点', groupId: 'child', x: 200, y: 200, width: 120, height: 50 },
+    ],
+  })
+  const parent = result.groups.find(g => g.id === 'parent')
+  const child = result.groups.find(g => g.id === 'child')
+  assert.ok(child.x >= parent.x && child.y >= parent.y)
+  assert.ok(child.x + child.width <= parent.x + parent.width)
+  assert.ok(child.y + child.height <= parent.y + parent.height)
+})

@@ -233,14 +233,20 @@ window.__ModuleLoader__.load({
       return value;
     }
 
-    async function fetchBoard(board) {
+    async function fetchBoard(board, { etag = '' } = {}) {
+      const headers = etag ? { 'if-none-match': etag } : undefined;
       const response = await fetch(
         `${apiUrl(board)}?session=${encodeURIComponent(board.sessionId)}`,
-        { credentials: 'same-origin', cache: 'no-store' },
+        { credentials: 'same-origin', cache: 'no-store', headers },
       );
+      if (response.status === 304) return { notModified: true, etag };
       const value = await readJsonResponse(response);
       if (value?.board?.scene?.type !== 'excalidraw') throw new Error('白板响应缺少 Excalidraw 场景。');
-      return value.board;
+      return {
+        notModified: false,
+        board: value.board,
+        etag: response.headers?.get?.('etag') ?? '',
+      };
     }
 
     async function fetchActiveBoard(sessionId) {
@@ -418,6 +424,12 @@ window.__ModuleLoader__.load({
       const savingRef = React.useRef(false);
       const queuedSaveRef = React.useRef(null);
       const latestSceneRef = React.useRef(null);
+      const pendingSaveSceneRef = React.useRef(null);
+      const dirtyRef = React.useRef(false);
+      const dirtyGenerationRef = React.useRef(0);
+      const saveConflictRef = React.useRef(false);
+      const exportWaitersRef = React.useRef(new Map());
+      const exportSeqRef = React.useRef(1);
       const selectionRef = React.useRef([]);
       const selectionSyncedRef = React.useRef(true);
       const deferredClearSyncRef = React.useRef(false);
@@ -502,11 +514,16 @@ window.__ModuleLoader__.load({
       const loadLatest = React.useCallback(async () => {
         try {
           onStatus(prev => ({ ...prev, status: '正在载入白板…', detail: '' }));
-          const fresh = await fetchBoard(boardRef.current);
-          if (disposedRef.current) return;
+          const fetched = await fetchBoard(boardRef.current);
+          if (disposedRef.current || fetched.notModified) return;
+          const fresh = fetched.board;
           revisionRef.current = fresh.revision;
           loadedRevisionRef.current = fresh.revision;
           latestSceneRef.current = fresh.scene;
+          pendingSaveSceneRef.current = null;
+          dirtyRef.current = false;
+          saveConflictRef.current = false;
+          queuedSaveRef.current = null;
           boardStore.activate(fresh);
           if (Array.isArray(fresh.selection?.elements) && fresh.selection.elements.length > 0
             && selectionRef.current.length === 0 && !deferredClearSyncRef.current) {
@@ -526,9 +543,10 @@ window.__ModuleLoader__.load({
         }
       }, [onStatus, postToFrame, queueSelectionSync]);
 
-      const flushSave = React.useCallback(async scene => {
+      const flushSave = React.useCallback(async (scene, generation = dirtyGenerationRef.current) => {
+        if (saveConflictRef.current) return;
         if (savingRef.current) {
-          queuedSaveRef.current = scene;
+          queuedSaveRef.current = { scene, generation };
           return;
         }
         savingRef.current = true;
@@ -540,6 +558,10 @@ window.__ModuleLoader__.load({
           loadedRevisionRef.current = saved.revision;
           latestSceneRef.current = saved.scene;
           boardRef.current = { ...boardRef.current, revision: saved.revision };
+          if (dirtyGenerationRef.current === generation) {
+            dirtyRef.current = false;
+            pendingSaveSceneRef.current = null;
+          }
           boardStore.activate(saved);
           if (selectionRef.current.length > 0) {
             void queueSelectionSync(selectionRef.current, { immediate: true }).catch(() => undefined);
@@ -548,28 +570,46 @@ window.__ModuleLoader__.load({
         } catch (error) {
           if (disposedRef.current) return;
           if (error.status === 409) {
+            saveConflictRef.current = true;
             onStatus(prev => ({ ...prev, status: '版本冲突', detail: error.message }));
           } else {
             onStatus(prev => ({ ...prev, status: '保存失败', detail: error.message }));
           }
         } finally {
           savingRef.current = false;
-          if (queuedSaveRef.current !== null && !disposedRef.current) {
+          if (queuedSaveRef.current !== null && !disposedRef.current && !saveConflictRef.current) {
             const next = queuedSaveRef.current;
             queuedSaveRef.current = null;
-            void flushSave(next);
+            void flushSave(next.scene, next.generation);
           }
         }
       }, [onStatus, queueSelectionSync]);
 
+      const exportFormat = React.useCallback(format => {
+        if (!readyRef.current || disposedRef.current) {
+          return Promise.reject(new Error('白板编辑器尚未就绪。'));
+        }
+        const requestId = `exp-${exportSeqRef.current++}`;
+        return new Promise((resolve, reject) => {
+          const timer = window.setTimeout(() => {
+            exportWaitersRef.current.delete(requestId);
+            reject(new Error(`导出 ${format.toUpperCase()} 超时。`));
+          }, 8000);
+          exportWaitersRef.current.set(requestId, { resolve, reject, timer });
+          postToFrame({ action: 'export', format, requestId });
+        });
+      }, [postToFrame]);
+
       React.useEffect(() => {
         disposedRef.current = false;
+        const mountedBoard = { ...board };
         const controller = {
           reloadLatest: () => void loadLatest(),
           hasSelection: () => selectionRef.current.length > 0,
           clearSelection,
           flushDeferredClearSync,
           getScene: () => latestSceneRef.current,
+          exportFormat,
           hasUnsyncedSelection: () => !selectionSyncedRef.current || selTimerRef.current !== null || deferredClearSyncRef.current,
           ensureCurrentSelection: () => {
             deferredClearSyncRef.current = false;
@@ -579,16 +619,50 @@ window.__ModuleLoader__.load({
         controllerRef.current = controller;
         registerSelectionSyncController(board.sessionId, board.boardId, controller);
         return () => {
+          if (dirtyRef.current && !saveConflictRef.current && pendingSaveSceneRef.current !== null) {
+            const sceneToSave = pendingSaveSceneRef.current;
+            dirtyRef.current = false;
+            pendingSaveSceneRef.current = null;
+            try {
+              void fetch(apiUrl(mountedBoard), {
+                method: 'PUT',
+                credentials: 'same-origin',
+                keepalive: true,
+                headers: { 'content-type': 'application/json', 'x-dsh-excalidraw': '1' },
+                body: JSON.stringify({
+                  sessionId: mountedBoard.sessionId,
+                  expectedRevision: revisionRef.current,
+                  scene: sceneToSave,
+                }),
+              }).catch(() => undefined);
+            } catch {
+              // Ignore keepalive rejection on teardown.
+            }
+          }
+          for (const waiter of exportWaitersRef.current.values()) {
+            clearTimeout(waiter.timer);
+            waiter.reject(new Error('白板已关闭。'));
+          }
+          exportWaitersRef.current.clear();
           disposedRef.current = true;
           controllerRef.current = null;
           unregisterSelectionSyncController(board.sessionId, controller);
         };
-      }, [board.boardId, board.sessionId, clearSelection, controllerRef, flushDeferredClearSync, loadLatest, queueSelectionSync]);
+      }, [board.boardId, board.sessionId, clearSelection, controllerRef, exportFormat, flushDeferredClearSync, loadLatest, queueSelectionSync]);
 
       React.useEffect(() => {
         if (board.revision === loadedRevisionRef.current && latestSceneRef.current !== null) return;
+        if (dirtyRef.current && loadedRevisionRef.current > 0 && board.revision > loadedRevisionRef.current) {
+          saveConflictRef.current = true;
+          onStatus(prev => ({
+            ...prev,
+            status: '版本冲突',
+            detail: '白板有来自模型或其他窗口的新修订；本地编辑仍保留，尚未覆盖。',
+          }));
+          return;
+        }
         void loadLatest();
-      }, [board.boardId, board.revision, loadLatest]);
+      }, [board.boardId, board.revision, loadLatest, onStatus]);
 
       React.useEffect(() => {
         const onMessage = event => {
@@ -606,6 +680,15 @@ window.__ModuleLoader__.load({
             onStatus(prev => ({ ...prev, status: '白板已就绪', detail: '' }));
             return;
           }
+          if (data.event === 'exported') {
+            const waiter = exportWaitersRef.current.get(data.requestId);
+            if (!waiter) return;
+            clearTimeout(waiter.timer);
+            exportWaitersRef.current.delete(data.requestId);
+            if (data.error) waiter.reject(new Error(data.error));
+            else waiter.resolve(data);
+            return;
+          }
           if (data.event === 'selection') {
             const elements = Array.isArray(data.elements) ? data.elements : [];
             if (elements.length === 0 && deferredClearSyncRef.current) {
@@ -620,10 +703,14 @@ window.__ModuleLoader__.load({
           }
           if (data.event === 'change' && data.scene?.type === 'excalidraw') {
             latestSceneRef.current = data.scene;
+            pendingSaveSceneRef.current = data.scene;
+            dirtyRef.current = true;
+            dirtyGenerationRef.current += 1;
+            const generation = dirtyGenerationRef.current;
             clearTimeout(saveTimerRef.current);
             saveTimerRef.current = setTimeout(() => {
               saveTimerRef.current = null;
-              void flushSave(data.scene);
+              void flushSave(data.scene, generation);
             }, SAVE_DEBOUNCE_MS);
           }
         };
@@ -947,6 +1034,7 @@ window.__ModuleLoader__.load({
     }
 
     function ExcalidrawCanvasPanel(props) {
+      React.useEffect(() => { ensureStyles(); }, []);
       const sessionId = props.sessionId ?? boardStore.getSnapshot()?.sessionId;
       const board = useBoard(sessionId);
       const sessions = props.sessions ?? props;
@@ -959,6 +1047,7 @@ window.__ModuleLoader__.load({
       const dragRef = React.useRef(undefined);
       const editorControllerRef = React.useRef(null);
       const collapsedSidebarRef = React.useRef(false);
+      const etagRef = React.useRef('');
 
       React.useEffect(() => {
         const appFrame = document.querySelector('[data-shell-bottom]')?.parentElement;
@@ -1018,14 +1107,23 @@ window.__ModuleLoader__.load({
       }, [board?.boardId, props.sessionId]);
 
       React.useEffect(() => {
+        etagRef.current = '';
+      }, [board?.boardId]);
+
+      React.useEffect(() => {
         if (board === undefined) return undefined;
         let cancelled = false;
         const poll = async () => {
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
           try {
-            const value = await fetchBoard(board);
-            if (!cancelled && (value.revision > board.revision
+            const res = await fetchBoard(board, { etag: etagRef.current });
+            if (cancelled) return;
+            if (res.etag) etagRef.current = res.etag;
+            if (res.notModified) return;
+            const value = res.board;
+            if (value.revision > board.revision
               || value.title !== board.title
-              || value.pageId !== board.pageId)) {
+              || value.pageId !== board.pageId) {
               boardStore.note(value);
             }
           } catch {
@@ -1034,12 +1132,17 @@ window.__ModuleLoader__.load({
         };
         const timer = window.setInterval(poll, 1500);
         const onFocus = () => { void poll(); };
+        const onVisibility = () => {
+          if (document.visibilityState === 'visible') void poll();
+        };
         window.addEventListener('focus', onFocus);
+        document.addEventListener('visibilitychange', onVisibility);
         void poll();
         return () => {
           cancelled = true;
           clearInterval(timer);
           window.removeEventListener('focus', onFocus);
+          document.removeEventListener('visibilitychange', onVisibility);
         };
       }, [board?.boardId, board?.revision, board?.sessionId]);
 
@@ -1078,99 +1181,125 @@ window.__ModuleLoader__.load({
         );
       }
 
+      const safeFilenameBase = (board.title || 'whiteboard').replace(/[^\w\u4e00-\u9fa5-]+/gu, '_');
+      const triggerDownload = (href, filename, revoke = false) => {
+        const link = document.createElement('a');
+        link.href = href;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        if (revoke) setTimeout(() => URL.revokeObjectURL(href), 1000);
+      };
       const exportCurrent = () => {
         const scene = editorControllerRef.current?.getScene();
         if (!scene) return;
         const blob = new Blob([JSON.stringify(scene, null, 2)], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `${(board.title || 'whiteboard').replace(/[^\w\u4e00-\u9fa5-]+/gu, '_')}.excalidraw`;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        triggerDownload(URL.createObjectURL(blob), `${safeFilenameBase}.excalidraw`, true);
         setStatus(prev => ({ ...prev, status: '白板已就绪', detail: '已导出 .excalidraw 文件' }));
       };
+      const exportImage = async format => {
+        try {
+          const result = await editorControllerRef.current?.exportFormat(format);
+          if (!result) return;
+          if (format === 'svg' && typeof result.svg === 'string') {
+            const blob = new Blob([result.svg], { type: 'image/svg+xml;charset=utf-8' });
+            triggerDownload(URL.createObjectURL(blob), `${safeFilenameBase}.svg`, true);
+            setStatus(prev => ({ ...prev, status: '白板已就绪', detail: '已导出 .svg 文件' }));
+          } else if (format === 'png' && typeof result.dataUrl === 'string') {
+            triggerDownload(result.dataUrl, `${safeFilenameBase}.png`, false);
+            setStatus(prev => ({ ...prev, status: '白板已就绪', detail: '已导出 .png 文件' }));
+          }
+        } catch (error) {
+          setStatus(prev => ({ ...prev, status: '导出失败', detail: error.message }));
+        }
+      };
 
-      return h(React.Fragment, null,
-        h('style', null, CSS),
-        h('div', {
-          ref: rootRef,
-          className: 'dc-excal-root',
-          'data-dsh-excalidraw': '',
-          'data-excalidraw-board-id': board.boardId,
-          'data-excalidraw-revision': String(board.revision),
-          'data-excalidraw-selection-count': String(status.selection.length),
-        },
-        h('section', {
-          className: 'dc-excal-left',
-          style: { flexBasis: `${splitPercent}%` },
-          'aria-label': 'Excalidraw 白板',
-        },
-        h('div', { className: 'dc-excal-head' },
-          h('span', { className: 'dc-excal-title' }, board.title ?? 'Excalidraw 白板'),
-          h('span', { className: 'dc-excal-meta' }, `修订 ${board.revision}`),
-          h('button', {
-            type: 'button',
-            className: 'dc-excal-action',
-            onClick: exportCurrent,
-          }, '导出 .excalidraw'),
-          h('button', {
-            type: 'button',
-            className: 'dc-excal-action',
-            onClick: () => layout.selectPanel(null),
-          }, '返回聊天'),
-        ),
-        h('div', { className: 'dc-excal-status' },
-          h('span', {
-            className: 'dc-excal-dot',
-            'data-ready': status.status === '白板已就绪' ? 'true' : 'false',
-          }),
-          h('span', null, status.status),
-          status.detail === '' ? null : h('span', {
-            className: /失败|冲突/.test(status.detail) ? 'dc-excal-error' : '',
-            title: status.detail,
-          }, status.detail),
-          /冲突/u.test(status.status) ? h('button', {
-            type: 'button',
-            className: 'dc-excal-action',
-            onClick: () => editorControllerRef.current?.reloadLatest(),
-          }, '重新载入最新白板') : null,
-        ),
-        h(ExcalidrawEditor, { key: board.boardId, board, onStatus, controllerRef: editorControllerRef }),
-        ),
-        h('div', {
-          className: 'dc-excal-split',
-          role: 'separator',
-          'aria-orientation': 'vertical',
-          'aria-valuenow': Math.round(splitPercent),
-          onPointerDown: event => {
-            event.preventDefault();
-            dragRef.current = event.pointerId;
-            event.currentTarget.setPointerCapture?.(event.pointerId);
-          },
+      return h('div', {
+        ref: rootRef,
+        className: 'dc-excal-root',
+        'data-dsh-excalidraw': '',
+        'data-excalidraw-board-id': board.boardId,
+        'data-excalidraw-revision': String(board.revision),
+        'data-excalidraw-selection-count': String(status.selection.length),
+      },
+      h('section', {
+        className: 'dc-excal-left',
+        style: { flexBasis: `${splitPercent}%` },
+        'aria-label': 'Excalidraw 白板',
+      },
+      h('div', { className: 'dc-excal-head' },
+        h('span', { className: 'dc-excal-title' }, board.title ?? 'Excalidraw 白板'),
+        h('span', { className: 'dc-excal-meta' }, `修订 ${board.revision}`),
+        h('button', {
+          type: 'button',
+          className: 'dc-excal-action',
+          onClick: () => { void exportImage('svg'); },
+        }, '导出 SVG'),
+        h('button', {
+          type: 'button',
+          className: 'dc-excal-action',
+          onClick: () => { void exportImage('png'); },
+        }, '导出 PNG'),
+        h('button', {
+          type: 'button',
+          className: 'dc-excal-action',
+          onClick: exportCurrent,
+        }, '导出 .excalidraw'),
+        h('button', {
+          type: 'button',
+          className: 'dc-excal-action',
+          onClick: () => layout.selectPanel(null),
+        }, '返回聊天'),
+      ),
+      h('div', { className: 'dc-excal-status' },
+        h('span', {
+          className: 'dc-excal-dot',
+          'data-ready': status.status === '白板已就绪' ? 'true' : 'false',
         }),
-        h('section', { className: 'dc-excal-chat', 'aria-label': '原会话' },
-          h('div', { className: 'dc-excal-chat-bar' },
-            h('strong', null, '白板对话'),
-          ),
-          h('div', { className: 'dc-excal-chat-body' },
-            referenceError !== '' ? h('div', { className: 'dc-excal-empty' },
-              h('span', { className: 'dc-excal-error' }, `无法绑定原会话：${referenceError}`),
-            ) : reference === undefined ? h('div', { className: 'dc-excal-empty' },
-              h('span', null, '正在绑定原会话…'),
-            ) : h(CanvasSelection.Provider, {
-              value: {
-                cells: status.selection,
-                clear: () => editorControllerRef.current?.clearSelection({ deferSync: false }),
-              },
-            }, h(props.SessionProvider, { session: reference },
-              props.renderSlot(CHAT_SLOT, {}),
-            )),
-          ),
-        )),
-      );
+        h('span', null, status.status),
+        status.detail === '' ? null : h('span', {
+          className: /失败|冲突/.test(status.detail) ? 'dc-excal-error' : '',
+          title: status.detail,
+        }, status.detail),
+        /冲突/u.test(status.status) ? h('button', {
+          type: 'button',
+          className: 'dc-excal-action',
+          onClick: () => editorControllerRef.current?.reloadLatest(),
+        }, '重新载入最新白板') : null,
+      ),
+      h(ExcalidrawEditor, { key: board.boardId, board, onStatus, controllerRef: editorControllerRef }),
+      ),
+      h('div', {
+        className: 'dc-excal-split',
+        role: 'separator',
+        'aria-orientation': 'vertical',
+        'aria-valuenow': Math.round(splitPercent),
+        onPointerDown: event => {
+          event.preventDefault();
+          dragRef.current = event.pointerId;
+          event.currentTarget.setPointerCapture?.(event.pointerId);
+        },
+      }),
+      h('section', { className: 'dc-excal-chat', 'aria-label': '原会话' },
+        h('div', { className: 'dc-excal-chat-bar' },
+          h('strong', null, '白板对话'),
+        ),
+        h('div', { className: 'dc-excal-chat-body' },
+          referenceError !== '' ? h('div', { className: 'dc-excal-empty' },
+            h('span', { className: 'dc-excal-error' }, `无法绑定原会话：${referenceError}`),
+          ) : reference === undefined ? h('div', { className: 'dc-excal-empty' },
+            h('span', null, '正在绑定原会话…'),
+          ) : h(CanvasSelection.Provider, {
+            value: {
+              cells: status.selection,
+              clear: () => editorControllerRef.current?.clearSelection({ deferSync: false }),
+            },
+          }, h(props.SessionProvider, { session: reference },
+            props.renderSlot(CHAT_SLOT, {}),
+          )),
+        ),
+      ));
     }
 
     function ExcalidrawSessionObserver(props) {
@@ -1181,32 +1310,30 @@ window.__ModuleLoader__.load({
     }
 
     function ExcalidrawTurnCard(props) {
+      React.useEffect(() => { ensureStyles(); }, []);
       const call = props.useChat(snapshot => findBoardCall(snapshot, props.turn.turn, RESULT_TOOLS));
       const board = boundedBoard(call?.meta);
       const [error, setError] = React.useState('');
       if (board === undefined || board.sessionId !== props.sessionId || props.turn.status !== 'closed') return null;
       const toolName = call?.call?.name ?? call?.name;
-      return h(React.Fragment, null,
-        h('style', null, CSS),
-        h('div', { className: 'dc-excal-card', 'data-excalidraw-turn-card': board.boardId },
-          h('div', { className: 'dc-excal-card-row' },
-            h('div', null,
-              h('div', { className: 'dc-excal-card-copy', style: { marginTop: 0 } },
-                toolName === 'excalidraw_edit' ? '已更新白板' : 'Excalidraw 白板'),
-              h('strong', { className: 'dc-excal-card-title' }, board.title),
-            ),
-            h('button', {
-              type: 'button',
-              className: 'dc-excal-action',
-              style: { marginLeft: 'auto' },
-              onClick: () => {
-                setError('');
-                openCanvas(board, props.selectPanel).catch(cause => setError(cause.message));
-              },
-            }, '打开白板'),
+      return h('div', { className: 'dc-excal-card', 'data-excalidraw-turn-card': board.boardId },
+        h('div', { className: 'dc-excal-card-row' },
+          h('div', null,
+            h('div', { className: 'dc-excal-card-copy', style: { marginTop: 0 } },
+              toolName === 'excalidraw_edit' ? '已更新白板' : 'Excalidraw 白板'),
+            h('strong', { className: 'dc-excal-card-title' }, board.title),
           ),
-          error === '' ? null : h('div', { role: 'status', className: 'dc-excal-card-copy' }, error),
+          h('button', {
+            type: 'button',
+            className: 'dc-excal-action',
+            style: { marginLeft: 'auto' },
+            onClick: () => {
+              setError('');
+              openCanvas(board, props.selectPanel).catch(cause => setError(cause.message));
+            },
+          }, '打开白板'),
         ),
+        error === '' ? null : h('div', { role: 'status', className: 'dc-excal-card-copy' }, error),
       );
     }
 
@@ -1238,6 +1365,7 @@ window.__ModuleLoader__.load({
     }
 
     function ExcalidrawPrimaryToolCard({ slotKey, callId, entry, selectPanel, activating, setActivating, error, setError }) {
+      React.useEffect(() => { ensureStyles(); }, []);
       const { isOwner, latest } = useThinkingCardSlot(slotKey, callId, entry);
       if (!isOwner) return null;
       const titles = {
@@ -1256,37 +1384,34 @@ window.__ModuleLoader__.load({
             : meta === undefined
               ? '没有收到可用的白板绑定。'
               : `${meta.title} · 修订 ${meta.revision}`;
-      return h(React.Fragment, null,
-        h('style', null, CSS),
-        h('div', {
-          className: 'dc-excal-card',
-          'data-excalidraw-tool-card': latest.toolName,
-          'data-excalidraw-call-id': latest.callId,
-        },
-        h('div', { className: 'dc-excal-card-row' },
-          h('span', { 'aria-hidden': true }, '✎'),
-          h('span', { className: 'dc-excal-card-title' }, titles[latest.toolName] ?? 'Excalidraw 白板'),
-          meta === undefined ? null : h('button', {
-            type: 'button',
-            className: 'dc-excal-action',
-            style: { marginLeft: 'auto' },
-            disabled: activating,
-            onClick: async () => {
-              if (activating) return;
-              setError('');
-              setActivating(true);
-              try {
-                await openCanvas(meta, selectPanel);
-              } catch (cause) {
-                setError(cause.message);
-              } finally {
-                setActivating(false);
-              }
-            },
-          }, activating ? '正在打开…' : '进入白板'),
-        ),
-        h('div', { className: 'dc-excal-card-copy' }, copy),
+      return h('div', {
+        className: 'dc-excal-card',
+        'data-excalidraw-tool-card': latest.toolName,
+        'data-excalidraw-call-id': latest.callId,
+      },
+      h('div', { className: 'dc-excal-card-row' },
+        h('span', { 'aria-hidden': true }, '✎'),
+        h('span', { className: 'dc-excal-card-title' }, titles[latest.toolName] ?? 'Excalidraw 白板'),
+        meta === undefined ? null : h('button', {
+          type: 'button',
+          className: 'dc-excal-action',
+          style: { marginLeft: 'auto' },
+          disabled: activating,
+          onClick: async () => {
+            if (activating) return;
+            setError('');
+            setActivating(true);
+            try {
+              await openCanvas(meta, selectPanel);
+            } catch (cause) {
+              setError(cause.message);
+            } finally {
+              setActivating(false);
+            }
+          },
+        }, activating ? '正在打开…' : '进入白板'),
       ),
+      h('div', { className: 'dc-excal-card-copy' }, copy),
       );
     }
 

@@ -153,4 +153,113 @@ test('dsh-drawio client matches DSH turn-tail and panel host contracts', async (
   assert.match(client, /useClearSelectionOnSend/u)
   assert.match(client, /flushDeferredClearSync/u)
   assert.match(client, /clearSelection/u)
+  assert.match(client, /if-none-match/u)
+  assert.match(client, /visibilitychange/u)
+  assert.match(client, /导出 SVG/u)
+})
+
+test('drawio_edit supports auto-placement, groupId parent, pastel purification, and HTTP ETag 304', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-drawio-adv-'))
+  try {
+    const service = new DrawioCanvasService({ dataRoot: dir })
+    await service.initialize()
+
+    const created = await service.createBoard('sess-adv', {
+      title: '增强测试',
+      diagramType: 'flowchart',
+      groups: [{ id: 'g1', label: '分组一' }],
+      nodes: [{ id: 'a', label: '节点A', groupId: 'g1' }],
+    })
+
+    const edited = await service.editBoard('sess-adv', {
+      boardId: created.boardId,
+      expectedRevision: 1,
+      pageId: created.pageId,
+      cellIds: ['a'],
+      sets: [{ name: 'fillColor', value: '#dae8fc' }],
+      operations: [
+        { kind: 'add_node', id: 'b', label: '自动放置节点' },
+        { kind: 'add_node', id: 'c', label: '组内节点', groupId: 'g1' },
+      ],
+    })
+    assert.equal(edited.revision, 2)
+    const diagram = await service.getDiagram('sess-adv', { boardId: created.boardId })
+    assert.doesNotMatch(diagram.xml, /#dae8fc/iu)
+    assert.match(diagram.xml, /#F4F7FA/iu)
+    assert.match(diagram.xml, /id="b"/u)
+    assert.match(diagram.xml, /id="c"[^>]*parent="g1"/u)
+
+    // HTTP ETag / 304 check
+    const makeRes = () => ({
+      statusCode: 0,
+      headers: {},
+      body: '',
+      setHeader(k, v) { this.headers[k.toLowerCase()] = v },
+      end(chunk = '') { this.body += String(chunk) },
+    })
+    const url = new URL(`http://localhost/api/drawio/boards/${created.boardId}?session=sess-adv`)
+    const r1 = makeRes()
+    await service.handle({ method: 'GET', headers: {} }, r1, `/api/drawio/boards/${created.boardId}`, url)
+    assert.equal(r1.statusCode, 200)
+    assert.ok(r1.headers.etag)
+
+    const r2 = makeRes()
+    await service.handle(
+      { method: 'GET', headers: { 'if-none-match': r1.headers.etag } },
+      r2,
+      `/api/drawio/boards/${created.boardId}`,
+      url,
+    )
+    assert.equal(r2.statusCode, 304)
+    assert.equal(r2.body, '')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('dsh-drawio pre-step suppresses design context when Excalidraw is active engine', async () => {
+  const { recordActiveEngine } = await import('@jonge/dsh-canvas-kit')
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-drawio-prestep-'))
+  const prevHome = process.env.DSH_HOME
+  process.env.DSH_HOME = dir
+  try {
+    const service = new DrawioCanvasService({ dataRoot: join(dir, 'dsh-drawio') })
+    await service.initialize()
+    const created = await service.createBoard('sess-coexist', {
+      title: 'Drawio Board',
+      diagramType: 'flowchart',
+      nodes: [{ id: 'a', label: 'A' }],
+    })
+
+    let preStepHandler
+    const mockCtx = {
+      tools: { register: () => () => {} },
+      on(event, handler) { if (event === 'agent/pre-step') preStepHandler = handler },
+      inject() {},
+      effect() {},
+      logger: { warn() {} },
+    }
+    apply(mockCtx)
+    assert.equal(typeof preStepHandler, 'function')
+
+    const callPreStep = async () => preStepHandler(
+      { agent: { id: 'sess-coexist' }, messages: [], step: 1, signal: new AbortController().signal },
+      async () => ({ kind: 'continue', messages: [] }),
+    )
+
+    // Initially drawio is active -> injects design context
+    const d1 = await callPreStep()
+    assert.ok(d1.messages.some(m => m?.source?.kind === 'dsh-drawio' && m?.source?.form === 'guideline'))
+
+    // Switch active engine to excalidraw -> drawio suppresses idle design context
+    await recordActiveEngine('sess-coexist', 'excalidraw', created.boardId, new Date().toISOString(), {
+      dataRoot: join(dir, 'dsh-canvas'),
+    })
+    const d2 = await callPreStep()
+    assert.equal(d2.messages.length, 0)
+  } finally {
+    if (prevHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevHome
+    await rm(dir, { recursive: true, force: true })
+  }
 })

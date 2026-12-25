@@ -7,9 +7,11 @@ import {
   createStaticAssetHandler,
   dshHome,
   explicitlyForbidsDrawing,
+  getActiveEngine,
   requireOwnerPeer,
   sameOriginMutationGuard,
   sendJson,
+  shouldInjectDesignContext,
 } from '@jonge/dsh-canvas-kit'
 import { DrawioCanvasService } from './service.js'
 
@@ -94,11 +96,20 @@ export function apply(ctx) {
       if (['no-board', 'board-session-mismatch', 'unknown-board'].includes(error?.code)) return decision
       throw error
     }
-    const context = createDrawioSelectionContext(selection) ?? createDrawioDesignContext(selection)
-    if (context === undefined) return decision
+    const context = createDrawioSelectionContext(selection)
+    if (context !== undefined) {
+      return {
+        ...decision,
+        messages: [...decision.messages, context],
+      }
+    }
+    const activeEngine = await getActiveEngine(sessionId, { dataRoot: service.activeEngineRoot })
+    if (!shouldInjectDesignContext({ activeEngine, engine: 'drawio' })) return decision
+    const designContext = createDrawioDesignContext(selection)
+    if (designContext === undefined) return decision
     return {
       ...decision,
-      messages: [...decision.messages, context],
+      messages: [...decision.messages, designContext],
     }
   }, { prepend: true, global: true })
 

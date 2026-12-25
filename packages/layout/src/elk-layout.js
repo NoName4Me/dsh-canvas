@@ -22,6 +22,12 @@ function sizeNode(node, theme) {
   }
 }
 
+function groupDepth(group, groupMap, seen = new Set()) {
+  if (!group.parentId || !groupMap.has(group.parentId) || seen.has(group.id)) return 0
+  seen.add(group.id)
+  return 1 + groupDepth(groupMap.get(group.parentId), groupMap, seen)
+}
+
 function layoutExplicitCoordinates(doc, theme) {
   const nodes = doc.nodes.map(node => {
     const sized = sizeNode(node, theme)
@@ -33,40 +39,58 @@ function layoutExplicitCoordinates(doc, theme) {
       height: sized.height,
     }
   })
-  const nodeMap = new Map(nodes.map(node => [node.id, node]))
-  const groups = doc.groups.map(group => {
+  const groupInputMap = new Map(doc.groups.map(group => [group.id, group]))
+  const resolvedGroups = new Map()
+  // Process deepest child groups first so parent groups wrap child groups cleanly
+  const sortedGroups = [...doc.groups].sort(
+    (a, b) => groupDepth(b, groupInputMap) - groupDepth(a, groupInputMap),
+  )
+  for (const group of sortedGroups) {
     if (group.x !== undefined && group.y !== undefined && group.width !== undefined && group.height !== undefined) {
-      return {
+      resolvedGroups.set(group.id, {
         ...group,
         x: Math.round(group.x),
         y: Math.round(group.y),
         width: Math.round(group.width),
         height: Math.round(group.height),
-      }
+      })
+      continue
     }
-    const members = nodes.filter(node => node.groupId === group.id)
+    const memberNodes = nodes.filter(node => node.groupId === group.id)
+    const childGroups = doc.groups
+      .filter(g => g.parentId === group.id)
+      .map(g => resolvedGroups.get(g.id))
+      .filter(Boolean)
+    const members = [...memberNodes, ...childGroups]
     if (members.length === 0) {
-      return { ...group, x: Math.round(group.x ?? 0), y: Math.round(group.y ?? 0), width: 240, height: 140 }
+      resolvedGroups.set(group.id, {
+        ...group,
+        x: Math.round(group.x ?? 0),
+        y: Math.round(group.y ?? 0),
+        width: 240,
+        height: 140,
+      })
+      continue
     }
     const minX = Math.min(...members.map(m => m.x))
     const minY = Math.min(...members.map(m => m.y))
     const maxX = Math.max(...members.map(m => m.x + m.width))
     const maxY = Math.max(...members.map(m => m.y + m.height))
-    return {
+    resolvedGroups.set(group.id, {
       ...group,
       x: minX - 28,
       y: minY - 46,
       width: (maxX - minX) + 56,
       height: (maxY - minY) + 74,
-    }
-  })
+    })
+  }
+  const groups = doc.groups.map(group => resolvedGroups.get(group.id))
   const edges = doc.edges.map(edge => ({
     ...edge,
     points: [],
     startPoint: undefined,
     endPoint: undefined,
   }))
-  void nodeMap
   return { groups, nodes, edges, lifelines: [] }
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "@jonge/dsh-canvas-layout",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "CJK-aware text metrics, ELK compound layout, and deterministic sequence/mindmap/whiteboard layouts for dsh-canvas.",
   "type": "module",
   "main": "./src/index.js",

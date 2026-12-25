@@ -1,6 +1,6 @@
 {
   "name": "dsh-canvas",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Multi-canvas collaborative diagramming monorepo for DeepSeek Harness (DSH).",
@@ -29,7 +29,8 @@
     "test:fixtures": "node --test fixtures/regression.test.js",
     "build": "pnpm build:drawio && pnpm build:excalidraw",
     "build:drawio": "pnpm --filter \"@jonge/dsh-drawio\" build",
-    "build:excalidraw": "pnpm --filter \"@jonge/dsh-excalidraw\" build"
+    "build:excalidraw": "pnpm --filter \"@jonge/dsh-excalidraw\" build",
+    "verify:dist": "node scripts/verify-dist.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.25.0"

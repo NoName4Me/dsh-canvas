@@ -250,14 +250,20 @@ window.__ModuleLoader__.load({
       return value;
     }
 
-    async function fetchBoard(board) {
+    async function fetchBoard(board, { etag = '' } = {}) {
+      const headers = etag ? { 'if-none-match': etag } : undefined;
       const response = await fetch(
         `${apiUrl(board)}?session=${encodeURIComponent(board.sessionId)}`,
-        { credentials: 'same-origin', cache: 'no-store' },
+        { credentials: 'same-origin', cache: 'no-store', headers },
       );
+      if (response.status === 304) return { notModified: true, etag };
       const value = await readJsonResponse(response);
       if (typeof value?.board?.xml !== 'string') throw new Error('画布响应缺少 XML。');
-      return value.board;
+      return {
+        notModified: false,
+        board: value.board,
+        etag: response.headers?.get?.('etag') ?? '',
+      };
     }
 
     async function fetchActiveBoard(sessionId) {
@@ -304,7 +310,6 @@ window.__ModuleLoader__.load({
 
     const CREATE_TOOLS = ['drawio_create'];
     const RESULT_TOOLS = ['drawio_create', 'drawio_open', 'drawio_edit'];
-    let pendingCreate;
     const lastAutoOpened = new Map();
 
     function useAutoCanvas(props, selectPanel, insideCanvas = false) {
@@ -546,6 +551,7 @@ window.__ModuleLoader__.load({
       const selectionSyncDirtyRef = React.useRef(false);
       const selectionSyncPromiseRef = React.useRef(undefined);
       const exportWaiterRef = React.useRef(undefined);
+      const svgExportWaiterRef = React.useRef(undefined);
       const gestureTimerRef = React.useRef(undefined);
       const gestureCleanupRef = React.useRef(undefined);
       const saveTimerRef = React.useRef(undefined);
@@ -1024,8 +1030,9 @@ window.__ModuleLoader__.load({
         fetchQueueRef.current = fetchQueueRef.current.then(async () => {
           if (disposedRef.current) return;
           try {
-            const snapshot = await fetchBoard(boardRef.current);
-            if (disposedRef.current) return;
+            const fetched = await fetchBoard(boardRef.current);
+            if (disposedRef.current || fetched.notModified) return;
+            const snapshot = fetched.board;
             loadSnapshot(snapshot, { preserveSelection });
             report('正在加载画布', `修订 ${snapshot.revision}`);
           } catch (error) {
@@ -1062,16 +1069,66 @@ window.__ModuleLoader__.load({
         window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
       }, []);
 
+      const downloadSvgString = React.useCallback(svgText => {
+        const filename = `${String(boardRef.current.title || 'diagram')
+          .replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '_')
+          .trim()
+          .slice(0, 100) || 'diagram'}.svg`;
+        const url = URL.createObjectURL(new Blob([svgText], {
+          type: 'image/svg+xml;charset=utf-8',
+        }));
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = filename;
+        anchor.hidden = true;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+      }, []);
+
+      const exportSvg = React.useCallback(() => {
+        const graph = editorUiRef.current?.editor?.graph;
+        const win = graphWindowRef.current;
+        if (typeof graph?.getSvg === 'function') {
+          try {
+            const svgNode = graph.getSvg(null, 1, 20, false, null, true, false);
+            const Serializer = win?.XMLSerializer ?? window.XMLSerializer;
+            if (svgNode && typeof Serializer === 'function') {
+              downloadSvgString(new Serializer().serializeToString(svgNode));
+              return Promise.resolve();
+            }
+          } catch {
+            // Fall through to protocol export below.
+          }
+        }
+        if (!protocolReadyRef.current || disposedRef.current) {
+          return Promise.reject(new Error('编辑器尚未完成加载。'));
+        }
+        if (svgExportWaiterRef.current !== undefined) return svgExportWaiterRef.current.promise;
+        let resolve;
+        let reject;
+        const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+        const timer = window.setTimeout(() => {
+          if (svgExportWaiterRef.current?.promise === promise) svgExportWaiterRef.current = undefined;
+          reject(new Error('导出 SVG 超时。'));
+        }, 5000);
+        svgExportWaiterRef.current = { promise, resolve, reject, timer };
+        postToFrame(iframeRef.current?.contentWindow, { action: 'export', format: 'svg' });
+        return promise;
+      }, [downloadSvgString]);
+
       React.useEffect(() => {
         controllerRef.current = {
           exportCurrent: exportDrawio,
+          exportSvg,
           reloadLatest: () => refreshBoard({ preserveSelection: false }),
           clearSelection: () => clearSelection({ deferSync: false }),
         };
         return () => {
           controllerRef.current = undefined;
         };
-      }, [clearSelection, controllerRef, exportDrawio, refreshBoard]);
+      }, [clearSelection, controllerRef, exportDrawio, exportSvg, refreshBoard]);
 
       React.useEffect(() => {
         const controller = {
@@ -1120,6 +1177,11 @@ window.__ModuleLoader__.load({
             clearTimeout(exportWaiterRef.current.timer);
             exportWaiterRef.current.reject(new Error('画布已关闭。'));
             exportWaiterRef.current = undefined;
+          }
+          if (svgExportWaiterRef.current !== undefined) {
+            clearTimeout(svgExportWaiterRef.current.timer);
+            svgExportWaiterRef.current.reject(new Error('画布已关闭。'));
+            svgExportWaiterRef.current = undefined;
           }
           if (fallbackTimerRef.current !== undefined) clearInterval(fallbackTimerRef.current);
           const windowValue = graphWindowRef.current;
@@ -1192,6 +1254,32 @@ window.__ModuleLoader__.load({
             if (typeof message.xml === 'string') saveXml(message.xml);
             return;
           }
+          if (message.event === 'export' && message.format === 'svg') {
+            const waiter = svgExportWaiterRef.current;
+            if (waiter !== undefined) {
+              clearTimeout(waiter.timer);
+              svgExportWaiterRef.current = undefined;
+              try {
+                let svgText = typeof message.data === 'string' ? message.data : '';
+                if (svgText.startsWith('data:image/svg+xml')) {
+                  const comma = svgText.indexOf(',');
+                  if (comma >= 0) {
+                    const meta = svgText.slice(0, comma);
+                    const payload = svgText.slice(comma + 1);
+                    svgText = meta.includes(';base64')
+                      ? atob(payload)
+                      : decodeURIComponent(payload);
+                  }
+                }
+                if (svgText.trim() === '') throw new Error('编辑器没有返回 SVG 数据。');
+                downloadSvgString(svgText);
+                waiter.resolve();
+              } catch (err) {
+                waiter.reject(err);
+              }
+            }
+            return;
+          }
           if (message.event === 'export' && message.format === 'json') {
             const waiter = exportWaiterRef.current;
             if (waiter !== undefined) {
@@ -1210,6 +1298,7 @@ window.__ModuleLoader__.load({
       }, [
         bindGraph,
         configureEditorCanvas,
+        downloadSvgString,
         refreshBoard,
         report,
         restoreGraphSelection,
@@ -1548,10 +1637,9 @@ window.__ModuleLoader__.load({
     }
 
     function DrawioCanvasPanel(props) {
-      const sessionId = props.sessionId ?? pendingCreate?.sessionId ?? boardStore.getSnapshot()?.sessionId;
-      const storedBoard = useBoard(sessionId);
-      const creating = pendingCreate?.sessionId === sessionId && pendingCreate !== undefined;
-      const board = creating ? undefined : storedBoard;
+      React.useEffect(() => { ensureStyles(); }, []);
+      const sessionId = props.sessionId ?? boardStore.getSnapshot()?.sessionId;
+      const board = useBoard(sessionId);
       const sessions = props.sessions ?? props;
       const layout = props.layout ?? props;
       const [reference, setReference] = React.useState(undefined);
@@ -1564,6 +1652,7 @@ window.__ModuleLoader__.load({
       const rootRef = React.useRef(null);
       const editorControllerRef = React.useRef(undefined);
       const collapsedSidebarRef = React.useRef(false);
+      const etagRef = React.useRef('');
       const [splitPercent, setSplitPercent] = React.useState(70);
       const dragRef = React.useRef(undefined);
 
@@ -1616,23 +1705,32 @@ window.__ModuleLoader__.load({
       }, [sessionId, sessions]);
 
       React.useEffect(() => {
-        if (creating || board !== undefined || typeof props.sessionId !== 'string') return undefined;
+        if (board !== undefined || typeof props.sessionId !== 'string') return undefined;
         const controller = new AbortController();
         fetchActiveBoard(props.sessionId).then(value => {
           if (!controller.signal.aborted) boardStore.note(value);
         }).catch(() => undefined);
         return () => controller.abort();
-      }, [creating, board?.boardId, props.sessionId]);
+      }, [board?.boardId, props.sessionId]);
+
+      React.useEffect(() => {
+        etagRef.current = '';
+      }, [board?.boardId]);
 
       React.useEffect(() => {
         if (board === undefined) return undefined;
         let cancelled = false;
         const poll = async () => {
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
           try {
-            const value = await fetchBoard(board);
-            if (!cancelled && (value.revision > board.revision
+            const res = await fetchBoard(board, { etag: etagRef.current });
+            if (cancelled) return;
+            if (res.etag) etagRef.current = res.etag;
+            if (res.notModified) return;
+            const value = res.board;
+            if (value.revision > board.revision
               || value.title !== board.title
-              || value.pageId !== board.pageId)) {
+              || value.pageId !== board.pageId) {
               boardStore.note(value);
             }
           } catch {
@@ -1641,12 +1739,17 @@ window.__ModuleLoader__.load({
         };
         const timer = window.setInterval(poll, 1500);
         const onFocus = () => { void poll(); };
+        const onVisibility = () => {
+          if (document.visibilityState === 'visible') void poll();
+        };
         window.addEventListener('focus', onFocus);
+        document.addEventListener('visibilitychange', onVisibility);
         void poll();
         return () => {
           cancelled = true;
           clearInterval(timer);
           window.removeEventListener('focus', onFocus);
+          document.removeEventListener('visibilitychange', onVisibility);
         };
       }, [board?.boardId, board?.revision, board?.sessionId]);
 
@@ -1673,7 +1776,7 @@ window.__ModuleLoader__.load({
         setStatus(current => typeof next === 'function' ? next(current) : next);
       }, []);
 
-      if (board === undefined && !creating) {
+      if (board === undefined) {
         return h('div', {
           className: 'cc-drawio-empty',
           'data-dsh-drawio': '',
@@ -1695,91 +1798,99 @@ window.__ModuleLoader__.load({
           setStatus(current => ({ ...current, status: '导出失败', detail: error.message }));
         }
       };
+      const exportCurrentSvg = async () => {
+        try {
+          await editorControllerRef.current?.exportSvg();
+          setStatus(current => ({ ...current, status: '编辑器已就绪', detail: '已导出 .svg 文件' }));
+        } catch (error) {
+          setStatus(current => ({ ...current, status: '导出失败', detail: error.message }));
+        }
+      };
       const reloadLatest = () => {
         editorControllerRef.current?.reloadLatest();
       };
 
-      return h(React.Fragment, null,
-        h('style', null, CSS),
-        h('div', {
-          ref: rootRef,
-          className: 'cc-drawio-root',
-          'data-dsh-drawio': '',
-          'data-drawio-board-id': board?.boardId,
-          'data-drawio-revision': board === undefined ? undefined : String(board.revision),
-          'data-drawio-selection-count': String(board === undefined ? 0 : status.selection.length),
-        },
-        h('section', {
-          className: 'cc-drawio-left',
-          style: { flexBasis: `${splitPercent}%` },
-          'aria-label': 'draw.io 画布',
-        },
-        h('div', { className: 'cc-drawio-head' },
-          h('span', { className: 'cc-drawio-title' }, board?.title ?? 'draw.io 画布'),
-          h('span', { className: 'cc-drawio-meta' }, board === undefined ? '' : `修订 ${board.revision}`),
-          board === undefined ? null : h('button', {
-            type: 'button',
-            className: 'cc-drawio-action',
-            onClick: exportCurrent,
-          }, '导出 .drawio'),
-          h('button', {
-            type: 'button',
-            className: 'cc-drawio-action',
-            onClick: () => layout.selectPanel(null),
-          }, '返回聊天'),
-        ),
-        board === undefined ? null : h('div', { className: 'cc-drawio-status' },
-          h('span', {
-            className: 'cc-drawio-dot',
-            'data-ready': status.status === '编辑器已就绪' ? 'true' : 'false',
-          }),
-          h('span', null, status.status),
-          status.detail === '' ? null : h('span', {
-            className: /失败|冲突|其他页面/.test(status.detail) ? 'cc-drawio-error' : '',
-            title: status.detail,
-          }, status.detail),
-          /冲突/u.test(status.status) ? h('button', {
-            type: 'button',
-            className: 'cc-drawio-action',
-            onClick: reloadLatest,
-          }, '重新载入最新画板') : null,
-        ),
-        board === undefined
-          ? h('div', { className: 'cc-drawio-empty', role: 'status' }, '正在创建画布…')
-          : h(DrawioEditor, { key: board.boardId, board, onStatus, controllerRef: editorControllerRef }),
-        ),
-        h('div', {
-          className: 'cc-drawio-split',
-          role: 'separator',
-          'aria-orientation': 'vertical',
-          'aria-valuenow': Math.round(splitPercent),
-          onPointerDown: event => {
-            event.preventDefault();
-            dragRef.current = event.pointerId;
-            event.currentTarget.setPointerCapture?.(event.pointerId);
-          },
+      return h('div', {
+        ref: rootRef,
+        className: 'cc-drawio-root',
+        'data-dsh-drawio': '',
+        'data-drawio-board-id': board.boardId,
+        'data-drawio-revision': String(board.revision),
+        'data-drawio-selection-count': String(status.selection.length),
+      },
+      h('section', {
+        className: 'cc-drawio-left',
+        style: { flexBasis: `${splitPercent}%` },
+        'aria-label': 'draw.io 画布',
+      },
+      h('div', { className: 'cc-drawio-head' },
+        h('span', { className: 'cc-drawio-title' }, board.title ?? 'draw.io 画布'),
+        h('span', { className: 'cc-drawio-meta' }, `修订 ${board.revision}`),
+        h('button', {
+          type: 'button',
+          className: 'cc-drawio-action',
+          onClick: () => { void exportCurrentSvg(); },
+        }, '导出 SVG'),
+        h('button', {
+          type: 'button',
+          className: 'cc-drawio-action',
+          onClick: exportCurrent,
+        }, '导出 .drawio'),
+        h('button', {
+          type: 'button',
+          className: 'cc-drawio-action',
+          onClick: () => layout.selectPanel(null),
+        }, '返回聊天'),
+      ),
+      h('div', { className: 'cc-drawio-status' },
+        h('span', {
+          className: 'cc-drawio-dot',
+          'data-ready': status.status === '编辑器已就绪' ? 'true' : 'false',
         }),
-        h('section', { className: 'cc-drawio-chat', 'aria-label': '原会话' },
-          h('div', { className: 'cc-drawio-chat-bar' },
-            h('strong', null, '画布对话'),
+        h('span', null, status.status),
+        status.detail === '' ? null : h('span', {
+          className: /失败|冲突|其他页面/.test(status.detail) ? 'cc-drawio-error' : '',
+          title: status.detail,
+        }, status.detail),
+        /冲突/u.test(status.status) ? h('button', {
+          type: 'button',
+          className: 'cc-drawio-action',
+          onClick: reloadLatest,
+        }, '重新载入最新画板') : null,
+      ),
+      h(DrawioEditor, { key: board.boardId, board, onStatus, controllerRef: editorControllerRef }),
+      ),
+      h('div', {
+        className: 'cc-drawio-split',
+        role: 'separator',
+        'aria-orientation': 'vertical',
+        'aria-valuenow': Math.round(splitPercent),
+        onPointerDown: event => {
+          event.preventDefault();
+          dragRef.current = event.pointerId;
+          event.currentTarget.setPointerCapture?.(event.pointerId);
+        },
+      }),
+      h('section', { className: 'cc-drawio-chat', 'aria-label': '原会话' },
+        h('div', { className: 'cc-drawio-chat-bar' },
+          h('strong', null, '画布对话'),
+        ),
+        h('div', { className: 'cc-drawio-chat-body' },
+          referenceError !== '' ? h('div', { className: 'cc-drawio-empty' },
+            h('span', { className: 'cc-drawio-error' }, `无法绑定原会话：${referenceError}`),
+          ) : reference === undefined ? h('div', { className: 'cc-drawio-empty' },
+            h('span', null, '正在绑定原会话…'),
+          ) : h(CanvasSelection.Provider, {
+            value: {
+              cells: status.selection,
+              clear: () => editorControllerRef.current?.clearSelection({ deferSync: false }),
+            },
+          }, h(props.SessionProvider, { session: reference },
+            props.renderSlot(CHAT_SLOT, {}),
           ),
-          h('div', { className: 'cc-drawio-chat-body' },
-            referenceError !== '' ? h('div', { className: 'cc-drawio-empty' },
-              h('span', { className: 'cc-drawio-error' }, `无法绑定原会话：${referenceError}`),
-            ) : reference === undefined ? h('div', { className: 'cc-drawio-empty' },
-              h('span', null, '正在绑定原会话…'),
-            ) : h(CanvasSelection.Provider, {
-              value: {
-                cells: board === undefined ? [] : status.selection,
-                clear: () => editorControllerRef.current?.clearSelection({ deferSync: false }),
-              },
-            }, h(props.SessionProvider, { session: reference },
-              props.renderSlot(CHAT_SLOT, {}),
-            ),
-            ),
           ),
         ),
-        ),
+      ),
       );
     }
 
@@ -1792,31 +1903,30 @@ window.__ModuleLoader__.load({
     }
 
     function DrawioTurnCard(props) {
+      React.useEffect(() => { ensureStyles(); }, []);
       const call = props.useChat(snapshot => findBoardCall(snapshot, props.turn.turn, RESULT_TOOLS));
       const board = boundedBoard(call?.meta);
       const [error, setError] = React.useState('');
       if (board === undefined || board.sessionId !== props.sessionId || props.turn.status !== 'closed') return null;
-      return h(React.Fragment, null,
-        h('style', null, CSS),
-        h('div', { className: 'cc-tool-card', 'data-drawio-turn-card': board.boardId },
-          h('div', { className: 'cc-tool-row' },
-            h('div', { className: 'cc-drawio-result' },
-              h('span', { className: 'cc-drawio-result-kind' },
-                call.name === 'drawio_edit' ? '已更新画布' : 'draw.io 画布'),
-              h('strong', { className: 'cc-tool-title' }, board.title),
-            ),
-            h('button', {
-              type: 'button',
-              className: 'cc-drawio-action',
-              style: { marginLeft: 'auto' },
-              onClick: () => {
-                setError('');
-                openCanvas(board, props.selectPanel).catch(cause => setError(cause.message));
-              },
-            }, '打开画布'),
+      const toolName = call?.call?.name ?? call?.name;
+      return h('div', { className: 'cc-tool-card', 'data-drawio-turn-card': board.boardId },
+        h('div', { className: 'cc-tool-row' },
+          h('div', { className: 'cc-drawio-result' },
+            h('span', { className: 'cc-drawio-result-kind' },
+              toolName === 'drawio_edit' ? '已更新画布' : 'draw.io 画布'),
+            h('strong', { className: 'cc-tool-title' }, board.title),
           ),
-          error === '' ? null : h('div', { role: 'status', className: 'cc-tool-copy' }, error),
+          h('button', {
+            type: 'button',
+            className: 'cc-drawio-action',
+            style: { marginLeft: 'auto' },
+            onClick: () => {
+              setError('');
+              openCanvas(board, props.selectPanel).catch(cause => setError(cause.message));
+            },
+          }, '打开画布'),
         ),
+        error === '' ? null : h('div', { role: 'status', className: 'cc-tool-copy' }, error),
       );
     }
 
@@ -1848,6 +1958,7 @@ window.__ModuleLoader__.load({
     }
 
     function DrawioPrimaryToolCard({ slotKey, callId, entry, selectPanel, activationError, setActivationError, activating, setActivating }) {
+      React.useEffect(() => { ensureStyles(); }, []);
       const { isOwner, latest } = useThinkingCardSlot(slotKey, callId, entry);
       if (!isOwner) return null;
       const titles = {
@@ -1866,39 +1977,36 @@ window.__ModuleLoader__.load({
           : meta === undefined
             ? '没有收到可用的画板绑定。'
             : `${meta.title} · 修订 ${meta.revision}`;
-      return h(React.Fragment, null,
-        h('style', null, CSS),
-        h('div', {
-          className: 'cc-tool-card',
-          'data-drawio-tool-card': latest.toolName,
-          'data-drawio-call-id': latest.callId,
-          'data-drawio-board-id': meta?.boardId,
-          'data-drawio-revision': meta === undefined ? undefined : String(meta.revision),
-        },
-        h('div', { className: 'cc-tool-row' },
-          h('span', { 'aria-hidden': true }, '◇'),
-          h('span', { className: 'cc-tool-title' }, titles[latest.toolName] ?? 'draw.io 画布'),
-          meta === undefined ? null : h('button', {
-            type: 'button',
-            className: 'cc-drawio-action',
-            style: { marginLeft: 'auto' },
-            disabled: activating,
-            onClick: async () => {
-              if (activating) return;
-              setActivationError('');
-              setActivating(true);
-              try {
-                await openCanvas(meta, selectPanel);
-              } catch (error) {
-                setActivationError(error.message);
-              } finally {
-                setActivating(false);
-              }
-            },
-          }, activating ? '正在打开…' : '进入画布'),
-        ),
-        h('div', { className: 'cc-tool-copy' }, copy),
+      return h('div', {
+        className: 'cc-tool-card',
+        'data-drawio-tool-card': latest.toolName,
+        'data-drawio-call-id': latest.callId,
+        'data-drawio-board-id': meta?.boardId,
+        'data-drawio-revision': meta === undefined ? undefined : String(meta.revision),
+      },
+      h('div', { className: 'cc-tool-row' },
+        h('span', { 'aria-hidden': true }, '◇'),
+        h('span', { className: 'cc-tool-title' }, titles[latest.toolName] ?? 'draw.io 画布'),
+        meta === undefined ? null : h('button', {
+          type: 'button',
+          className: 'cc-drawio-action',
+          style: { marginLeft: 'auto' },
+          disabled: activating,
+          onClick: async () => {
+            if (activating) return;
+            setActivationError('');
+            setActivating(true);
+            try {
+              await openCanvas(meta, selectPanel);
+            } catch (error) {
+              setActivationError(error.message);
+            } finally {
+              setActivating(false);
+            }
+          },
+        }, activating ? '正在打开…' : '进入画布'),
       ),
+      h('div', { className: 'cc-tool-copy' }, copy),
       );
     }
 

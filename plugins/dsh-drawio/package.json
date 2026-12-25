@@ -1,6 +1,6 @@
 {
   "name": "@jonge/dsh-drawio",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Same-origin draw.io canvas for formal engineering diagrams inside DSH sessions, powered by @jonge/dsh-canvas-* shared core.",
   "type": "module",
   "main": "./src/plugin.js",

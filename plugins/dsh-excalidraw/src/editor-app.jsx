@@ -1,6 +1,6 @@
 import React from 'react'
 import { createRoot } from 'react-dom/client'
-import { Excalidraw } from '@excalidraw/excalidraw'
+import { Excalidraw, exportToBlob, exportToSvg } from '@excalidraw/excalidraw'
 
 window.EXCALIDRAW_ASSET_PATH = '/dsh-excalidraw/editor/'
 
@@ -59,6 +59,47 @@ function EditorApp() {
         api.updateScene({ appState: { selectedElementIds: {} } })
         lastSelectionKeyRef.current = ''
         postParent({ event: 'selection', elements: [] })
+      } else if (data.action === 'export' && (data.format === 'svg' || data.format === 'png')) {
+        const requestId = data.requestId
+        const format = data.format
+        ;(async () => {
+          try {
+            const elements = (api.getSceneElements?.() ?? []).filter(el => el && el.isDeleted !== true)
+            const appState = api.getAppState?.() ?? {}
+            const files = api.getFiles?.() ?? {}
+            const exportAppState = {
+              exportBackground: true,
+              viewBackgroundColor: appState.viewBackgroundColor ?? '#FCFAF7',
+              exportPadding: 24,
+            }
+            if (format === 'svg') {
+              const svgEl = await exportToSvg({ elements, appState: exportAppState, files })
+              const svg = new XMLSerializer().serializeToString(svgEl)
+              postParent({ event: 'exported', format, requestId, svg })
+            } else {
+              const blob = await exportToBlob({
+                elements,
+                appState: exportAppState,
+                files,
+                mimeType: 'image/png',
+              })
+              const dataUrl = await new Promise((resolve, reject) => {
+                const reader = new FileReader()
+                reader.onload = () => resolve(String(reader.result ?? ''))
+                reader.onerror = () => reject(reader.error ?? new Error('PNG encoding failed'))
+                reader.readAsDataURL(blob)
+              })
+              postParent({ event: 'exported', format, requestId, dataUrl })
+            }
+          } catch (error) {
+            postParent({
+              event: 'exported',
+              format,
+              requestId,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          }
+        })()
       }
     }
     window.addEventListener('message', onMessage)

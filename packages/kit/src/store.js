@@ -16,6 +16,41 @@ export function sessionHash(sessionId) {
   return createHash('sha256').update(sessionId).digest('hex')
 }
 
+function activeEnginePath(sessionId, dataRoot) {
+  return join(dataRoot, 'active-engines', `${sessionHash(sessionId)}.json`)
+}
+
+export async function recordActiveEngine(
+  sessionId,
+  engine,
+  boardId,
+  updatedAt = new Date().toISOString(),
+  { dataRoot = join(dshHome(), 'dsh-canvas') } = {},
+) {
+  const owner = boundedIdentifier(sessionId, 'sessionId')
+  const record = {
+    schemaVersion: 1,
+    sessionId: owner,
+    engine: boundedIdentifier(engine, 'engine'),
+    boardId: boundedIdentifier(boardId, 'boardId'),
+    updatedAt,
+  }
+  await atomicWriteJson(activeEnginePath(owner, dataRoot), record)
+  return record
+}
+
+export async function getActiveEngine(
+  sessionId,
+  { dataRoot = join(dshHome(), 'dsh-canvas') } = {},
+) {
+  if (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 512) {
+    return undefined
+  }
+  const record = await readJson(activeEnginePath(sessionId, dataRoot))
+  if (record?.sessionId !== sessionId || typeof record?.engine !== 'string') return undefined
+  return record
+}
+
 export function createLockManager() {
   const locks = new Map()
   return async function withLock(key, operation) {

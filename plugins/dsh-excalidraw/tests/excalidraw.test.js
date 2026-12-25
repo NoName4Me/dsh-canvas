@@ -156,6 +156,139 @@ test('dsh-excalidraw client matches DSH turn-tail and panel host contracts', asy
   assert.match(client, /flushDeferredClearSync/u)
   assert.match(client, /clearSelection/u)
   assert.doesNotMatch(client, /selection:\s*fresh\.selection\?\.elements/u)
+  assert.match(client, /if-none-match/u)
+  assert.match(client, /visibilitychange/u)
+  assert.match(client, /keepalive:\s*true/u)
+  assert.match(client, /导出 SVG/u)
+  assert.match(client, /导出 PNG/u)
+})
+
+test('excalidraw_convert produces deterministic seeds, validates edits, supports edge labels & bound cleanup', async () => {
+  const { layoutDiagram } = await import('@jonge/dsh-canvas-layout')
+  const { applySceneEdits, layoutToExcalidrawScene } = await import('../src/excalidraw-convert.js')
+  const laid = await layoutDiagram({
+    type: 'whiteboard',
+    title: '确定性',
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+  })
+  const s1 = layoutToExcalidrawScene(laid, { now: 1000 })
+  const s2 = layoutToExcalidrawScene(laid, { now: 1000 })
+  assert.deepEqual(s1.elements, s2.elements)
+
+  assert.throws(() => applySceneEdits(s1, {}), /invalid-input|需要/u)
+  assert.throws(() => applySceneEdits(s1, { elementIds: ['a'] }), /sets/u)
+  assert.throws(() => applySceneEdits(s1, {
+    elementIds: ['a'],
+    sets: [{ name: 'opacity', value: 999 }],
+  }), /opacity/u)
+
+  const edited = applySceneEdits(s1, {
+    elementIds: ['a'],
+    sets: [{ name: 'fontSize', value: 20 }],
+    operations: [
+      { kind: 'add_node', id: 'c', label: '自动尺寸且自动避让的新卡片' },
+      { kind: 'add_edge', id: 'e1', source: 'a', target: 'b', label: '关联' },
+    ],
+    now: 2000,
+  })
+  const aText = edited.scene.elements.find(el => el.id === 'a__text')
+  assert.equal(aText.fontSize, 20)
+  assert.ok(edited.scene.elements.some(el => el.id === 'e1__text' && el.text === '关联'))
+  assert.throws(() => applySceneEdits(edited.scene, {
+    operations: [{ kind: 'add_edge', id: 'e1', source: 'a', target: 'b' }],
+  }), /duplicate-element|已存在/u)
+
+  const removed = applySceneEdits(edited.scene, {
+    operations: [{ kind: 'remove_element', id: 'e1' }],
+  })
+  const aAfter = removed.scene.elements.find(el => el.id === 'a')
+  assert.ok(!aAfter.boundElements.some(ref => ref.id === 'e1'))
+})
+
+test('excalidraw service supports HTTP ETag 304 and HEAD', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-excalidraw-etag-'))
+  try {
+    const service = new ExcalidrawCanvasService({ dataRoot: dir })
+    await service.initialize()
+    const created = await service.createBoard('sess-etag', {
+      title: 'ETag 测试',
+      diagramType: 'whiteboard',
+      nodes: [{ id: 'n1', label: 'Hi' }],
+    })
+    const makeRes = () => ({
+      statusCode: 0,
+      headers: {},
+      body: '',
+      setHeader(k, v) { this.headers[k.toLowerCase()] = v },
+      end(chunk = '') { this.body += String(chunk) },
+    })
+    const url = new URL(`http://localhost/api/excalidraw/boards/${created.boardId}?session=sess-etag`)
+    const r1 = makeRes()
+    await service.handle({ method: 'GET', headers: {} }, r1, `/api/excalidraw/boards/${created.boardId}`, url)
+    assert.equal(r1.statusCode, 200)
+    assert.ok(r1.headers.etag)
+
+    const rHead = makeRes()
+    await service.handle({ method: 'HEAD', headers: {} }, rHead, `/api/excalidraw/boards/${created.boardId}`, url)
+    assert.equal(rHead.statusCode, 200)
+    assert.equal(rHead.body, '')
+
+    const r304 = makeRes()
+    await service.handle(
+      { method: 'GET', headers: { 'if-none-match': r1.headers.etag } },
+      r304,
+      `/api/excalidraw/boards/${created.boardId}`,
+      url,
+    )
+    assert.equal(r304.statusCode, 304)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('dsh-excalidraw pre-step suppresses design context when draw.io is active engine', async () => {
+  const { recordActiveEngine } = await import('@jonge/dsh-canvas-kit')
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-excalidraw-prestep-'))
+  const prevHome = process.env.DSH_HOME
+  process.env.DSH_HOME = dir
+  try {
+    const service = new ExcalidrawCanvasService({ dataRoot: join(dir, 'dsh-excalidraw') })
+    await service.initialize()
+    const created = await service.createBoard('sess-coexist-ex', {
+      title: 'Excal Board',
+      diagramType: 'whiteboard',
+      nodes: [{ id: 'a', label: 'A' }],
+    })
+
+    let preStepHandler
+    const mockCtx = {
+      tools: { register: () => () => {} },
+      on(event, handler) { if (event === 'agent/pre-step') preStepHandler = handler },
+      inject() {},
+      effect() {},
+      logger: { warn() {} },
+    }
+    apply(mockCtx)
+    assert.equal(typeof preStepHandler, 'function')
+
+    const callPreStep = async () => preStepHandler(
+      { agent: { id: 'sess-coexist-ex' }, messages: [], step: 1, signal: new AbortController().signal },
+      async () => ({ kind: 'continue', messages: [] }),
+    )
+
+    const d1 = await callPreStep()
+    assert.ok(d1.messages.some(m => m?.source?.kind === 'dsh-excalidraw' && m?.source?.form === 'guideline'))
+
+    await recordActiveEngine('sess-coexist-ex', 'drawio', created.boardId, new Date().toISOString(), {
+      dataRoot: join(dir, 'dsh-canvas'),
+    })
+    const d2 = await callPreStep()
+    assert.equal(d2.messages.length, 0)
+  } finally {
+    if (prevHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevHome
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 test('excalidraw_create accepts note label alias and edge kind', async () => {

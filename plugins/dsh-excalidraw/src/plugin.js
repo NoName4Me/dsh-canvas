@@ -7,9 +7,11 @@ import {
   createStaticAssetHandler,
   dshHome,
   explicitlyForbidsDrawing,
+  getActiveEngine,
   requireOwnerPeer,
   sameOriginMutationGuard,
   sendJson,
+  shouldInjectDesignContext,
 } from '@jonge/dsh-canvas-kit'
 import { ExcalidrawCanvasService } from './service.js'
 
@@ -92,11 +94,20 @@ export function apply(ctx) {
       if (['no-board', 'board-session-mismatch', 'unknown-board'].includes(error?.code)) return decision
       throw error
     }
-    const context = createExcalidrawSelectionContext(selection) ?? createExcalidrawDesignContext(selection)
-    if (context === undefined) return decision
+    const context = createExcalidrawSelectionContext(selection)
+    if (context !== undefined) {
+      return {
+        ...decision,
+        messages: [...decision.messages, context],
+      }
+    }
+    const activeEngine = await getActiveEngine(sessionId, { dataRoot: service.activeEngineRoot })
+    if (!shouldInjectDesignContext({ activeEngine, engine: 'excalidraw' })) return decision
+    const designContext = createExcalidrawDesignContext(selection)
+    if (designContext === undefined) return decision
     return {
       ...decision,
-      messages: [...decision.messages, context],
+      messages: [...decision.messages, designContext],
     }
   }, { prepend: true, global: true })
 

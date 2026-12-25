@@ -36,6 +36,17 @@ for (const name of FIXTURES) {
       }
     }
 
+    // Verify no note overlaps any node
+    for (const note of laid.notes ?? []) {
+      for (const node of laid.nodes) {
+        assert.equal(
+          overlaps(note, node),
+          false,
+          `[${name}] note ${note.id} overlaps node ${node.id}`,
+        )
+      }
+    }
+
     // draw.io conversion
     const xml = layoutToMxfile(laid, { pageId: `page-${name}`, pageName: doc.title })
     assert.match(xml, /^<mxfile\b/u)

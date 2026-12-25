@@ -1,7 +1,9 @@
 import { inflateRawSync } from 'node:zlib'
 import { boundedText, SAFE_ID_PATTERN } from '@jonge/dsh-canvas-ir'
 import { canvasError, finiteInteger, messageOf } from '@jonge/dsh-canvas-kit'
+import { measureTextBox } from '@jonge/dsh-canvas-layout'
 import {
+  LEGACY_DRAWIO_FILLS,
   resolveRoleToken,
   resolveTheme,
   toDrawioEdgeStyle,
@@ -100,7 +102,7 @@ function replaceAttribute(tag, name, value) {
 
 export function pageRange(xml, requestedPageId) {
   let pageId = requestedPageId
-  for (const match of xml.matchAll(/<diagram\b[^>]*>/gu)) {
+  for (const match of xml.matchAll(/<diagram\b(?:[^>"']|"[^"]*"|'[^']*')*>/gu)) {
     const attributes = attributesOf(match[0])
     const candidate = attributes.get('id')
     if (pageId === undefined || candidate === pageId) {
@@ -133,13 +135,13 @@ function normalizedStyle(value, name = 'style') {
   return style
 }
 
-const CELL_DEFINITION = /<mxCell\b(?:[^>"']|"[^"]*"|'[^']*')*\/>|<mxCell\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/mxCell>|<object\b[^>]*>[\s\S]*?<\/object>|<UserObject\b[^>]*>[\s\S]*?<\/UserObject>/gu
+const CELL_DEFINITION = /<mxCell\b(?:[^>"']|"[^"]*"|'[^']*')*\/>|<mxCell\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/mxCell>|<object\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/object>|<UserObject\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/UserObject>/gu
 
 function definitionInfo(full) {
-  const wrapper = /^<(object|UserObject)\b[^>]*>/u.exec(full)
+  const wrapper = /^<(object|UserObject)\b(?:[^>"']|"[^"]*"|'[^']*')*>/u.exec(full)
   if (wrapper !== null) {
     const outer = attributesOf(wrapper[0])
-    const innerMatch = /<mxCell\b[^>]*>/u.exec(full)
+    const innerMatch = /<mxCell\b(?:[^>"']|"[^"]*"|'[^']*')*>/u.exec(full)
     const inner = innerMatch === null ? new Map() : attributesOf(innerMatch[0])
     const id = outer.get('id') ?? inner.get('id')
     return {
@@ -175,7 +177,7 @@ export function parseDiagramCells(xml, requestedPageId) {
 }
 
 export function normalizeCompressedDiagram(xml) {
-  return xml.replace(/(<diagram\b[^>]*>)([\s\S]*?)(<\/diagram>)/gu, (full, open, body, close) => {
+  return xml.replace(/(<diagram\b(?:[^>"']|"[^"]*"|'[^']*')*>)([\s\S]*?)(<\/diagram>)/gu, (full, open, body, close) => {
     const encoded = body.trim()
     if (encoded === '' || encoded.startsWith('<')) return full
     try {
@@ -386,20 +388,67 @@ function normalizeOperations(operations) {
   })
 }
 
-function nodeCellXml(node, existingIds, { visualTheme = 'auto', preserveDrawioPalette = false } = {}) {
+function findAutoNodePosition(body, width, height) {
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const match of body.matchAll(/<mxGeometry\b(?:[^>"']|"[^"]*"|'[^']*')*>/gu)) {
+    const attrs = attributesOf(match[0])
+    if (attrs.get('relative') === '1') continue
+    const x = Number(attrs.get('x'))
+    const y = Number(attrs.get('y'))
+    const w = Number(attrs.get('width') ?? 0)
+    const h = Number(attrs.get('height') ?? 0)
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+    minX = Math.min(minX, x)
+    minY = Math.min(minY, y)
+    maxX = Math.max(maxX, x + (Number.isFinite(w) ? w : 0))
+    maxY = Math.max(maxY, y + (Number.isFinite(h) ? h : 0))
+  }
+  if (!Number.isFinite(minX)) return { x: 80, y: 80 }
+  if (maxX - minX <= maxY - minY) {
+    return { x: Math.round(maxX + 48), y: Math.round(minY) }
+  }
+  return { x: Math.round(minX), y: Math.round(maxY + 48) }
+}
+
+function nodeCellXml(node, existingIds, body, { visualTheme = 'auto', preserveDrawioPalette = false } = {}) {
   const id = safeCellId(node.id, 'node.id')
   if (id === '0' || id === '1' || existingIds.has(id)) {
     throw canvasError('duplicate-cell', `图元 ID ${id} 已存在或保留了根 ID。`, 409)
   }
   const label = boundedText(node.label ?? '', 'node.label', 8_000, { empty: true })
-  const x = finiteInteger(node.x, `${id}.x`, { minimum: -1_000_000, maximum: 1_000_000 })
-  const y = finiteInteger(node.y, `${id}.y`, { minimum: -1_000_000, maximum: 1_000_000 })
-  const width = finiteInteger(node.width ?? 160, `${id}.width`, { minimum: 1, maximum: 100_000 })
-  const height = finiteInteger(node.height ?? 80, `${id}.height`, { minimum: 1, maximum: 100_000 })
-  const roleToken = resolveRoleToken(visualTheme, node.role ?? 'process')
+  const role = node.role ?? 'process'
+  const roleToken = resolveRoleToken(visualTheme, role)
+  const measured = measureTextBox(label, { fontSize: roleToken.fontSize, role })
+  const width = node.width === undefined
+    ? measured.width
+    : finiteInteger(node.width, `${id}.width`, { minimum: 1, maximum: 100_000 })
+  const height = node.height === undefined
+    ? measured.height
+    : finiteInteger(node.height, `${id}.height`, { minimum: 1, maximum: 100_000 })
+  let parent = '1'
+  const requestedParent = node.groupId ?? node.parentId
+  if (requestedParent !== undefined && requestedParent !== null && requestedParent !== '') {
+    const safeParent = safeCellId(requestedParent, `${id}.groupId`)
+    if (!existingIds.has(safeParent)) {
+      throw canvasError('unknown-parent', `节点 ${id} 指定的父分组 ${safeParent} 不存在。`, 404)
+    }
+    parent = safeParent
+  }
+  const autoPos = (node.x === undefined || node.y === undefined)
+    ? (parent !== '1' ? { x: 28, y: 48 } : findAutoNodePosition(body, width, height))
+    : undefined
+  const x = node.x === undefined
+    ? autoPos.x
+    : finiteInteger(node.x, `${id}.x`, { minimum: -1_000_000, maximum: 1_000_000 })
+  const y = node.y === undefined
+    ? autoPos.y
+    : finiteInteger(node.y, `${id}.y`, { minimum: -1_000_000, maximum: 1_000_000 })
   const style = toDrawioNodeStyle(roleToken, node.style ?? '', { preserveDrawioPalette })
   return `<mxCell id="${xmlEscape(id)}" value="${xmlEscape(label)}" style="${xmlEscape(style)}" `
-    + `vertex="1" parent="1"><mxGeometry x="${x}" y="${y}" width="${width}" height="${height}" as="geometry"/></mxCell>`
+    + `vertex="1" parent="${xmlEscape(parent)}"><mxGeometry x="${x}" y="${y}" width="${width}" height="${height}" as="geometry"/></mxCell>`
 }
 
 function edgeCellXml(edge, existingIds, { visualTheme = 'auto', preserveDrawioPalette = false } = {}) {
@@ -477,13 +526,31 @@ export function updateDiagramCells(xml, {
           label.value,
         )
       }
-      const styleChanges = normalized.filter(item => item.name !== 'label')
+      let styleChanges = normalized.filter(item => item.name !== 'label')
+      if (!preserveDrawioPalette) {
+        const fillChange = styleChanges.find(item => item.name === 'fillColor')
+        const replacement = fillChange
+          ? LEGACY_DRAWIO_FILLS.get(fillChange.value.toLowerCase())
+          : undefined
+        if (replacement) {
+          const present = new Set(styleChanges.map(item => item.name))
+          styleChanges = styleChanges.map(item => (
+            item.name === 'fillColor' ? { ...item, value: replacement[0] } : item
+          ))
+          if (!present.has('strokeColor')) {
+            styleChanges.push({ name: 'strokeColor', value: replacement[1] })
+          }
+          if (!present.has('fontColor')) {
+            styleChanges.push({ name: 'fontColor', value: replacement[2] })
+          }
+        }
+      }
       if (styleChanges.length > 0) {
-        const inner = /<mxCell\b[^>]*>/u.exec(changed)?.[0] ?? changed
+        const inner = /<mxCell\b(?:[^>"']|"[^"]*"|'[^']*')*>/u.exec(changed)?.[0] ?? changed
         const rawStyle = attributesOf(inner).get('style') ?? ''
         changed = replaceTagAttribute(
           changed,
-          /<mxCell\b[^>]*>/u,
+          /<mxCell\b(?:[^>"']|"[^"]*"|'[^']*')*>/u,
           'style',
           updateStyle(rawStyle, styleChanges.map(item => [item.name, item.value])),
         )
@@ -500,7 +567,7 @@ export function updateDiagramCells(xml, {
 
   for (const operation of normalizedOperations) {
     if (operation.kind === 'add_node') {
-      const xmlSnippet = nodeCellXml(operation, currentIds, { visualTheme, preserveDrawioPalette })
+      const xmlSnippet = nodeCellXml(operation, currentIds, next, { visualTheme, preserveDrawioPalette })
       currentIds.add(operation.id)
       const close = next.lastIndexOf('</root>')
       if (close < 0) throw canvasError('invalid-diagram', '当前页面缺少根节点。', 400)

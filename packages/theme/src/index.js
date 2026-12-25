@@ -244,14 +244,30 @@ export function refineLegacyDrawioStyle(style) {
   return refined
 }
 
+function mergeDrawioStyle(base, overlay) {
+  let result = String(base ?? '')
+  for (const segment of String(overlay ?? '').split(';')) {
+    const trimmed = segment.trim()
+    if (trimmed === '') continue
+    const eq = trimmed.indexOf('=')
+    if (eq < 0) {
+      if (!result.split(';').includes(trimmed)) {
+        result = `${result}${result === '' || result.endsWith(';') ? '' : ';'}${trimmed};`
+      }
+      continue
+    }
+    const key = trimmed.slice(0, eq).trim()
+    const value = trimmed.slice(eq + 1)
+    result = setDrawioStyleProp(result, key, value)
+  }
+  return result
+}
+
 const DRAWIO_NODE_BASE = 'rounded=1;arcSize=12;whiteSpace=wrap;html=1;shadow=0;glass=0;sketch=0;'
   + 'strokeWidth=1.2;spacing=10;fontStyle=0;'
 const DRAWIO_EDGE_BASE = 'edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=blockThin;endFill=1;'
 
 export function toDrawioNodeStyle(roleToken, customStyle = '', { preserveDrawioPalette = false } = {}) {
-  if (customStyle !== '') {
-    return DRAWIO_NODE_BASE + (preserveDrawioPalette ? customStyle : refineLegacyDrawioStyle(customStyle))
-  }
   const parts = [DRAWIO_NODE_BASE]
   if (roleToken.shape === 'diamond') parts.push('shape=rhombus;')
   else if (roleToken.shape === 'cylinder') parts.push('shape=cylinder3;size=12;boundedLbl=1;backgroundOutline=1;')
@@ -262,18 +278,21 @@ export function toDrawioNodeStyle(roleToken, customStyle = '', { preserveDrawioP
   parts.push(`fontColor=${roleToken.text};`)
   parts.push(`fontSize=${roleToken.fontSize};`)
   if (roleToken.bold) parts.push('fontStyle=1;')
-  return parts.join('')
+  const defaults = parts.join('')
+  if (customStyle === '') return defaults
+  const overlay = preserveDrawioPalette ? customStyle : refineLegacyDrawioStyle(customStyle)
+  return mergeDrawioStyle(defaults, overlay)
 }
 
-export function toDrawioGroupStyle(theme, customStyle = '') {
+export function toDrawioGroupStyle(theme, customStyle = '', { preserveDrawioPalette = false } = {}) {
   const base = 'rounded=1;arcSize=6;whiteSpace=wrap;html=1;container=1;collapsible=0;'
     + 'verticalAlign=top;align=left;spacingLeft=12;spacingTop=8;shadow=0;glass=0;sketch=0;'
-  if (customStyle !== '') {
-    return `${base}${customStyle}`
-  }
   const g = theme.group
-  return `${base}${g.dashed ? 'dashed=1;dashPattern=6 4;' : ''}fillColor=${g.fill};`
+  const defaults = `${base}${g.dashed ? 'dashed=1;dashPattern=6 4;' : ''}fillColor=${g.fill};`
     + `strokeColor=${g.stroke};strokeWidth=${g.strokeWidth};fontColor=${g.text};fontSize=${g.fontSize};fontStyle=1;`
+  if (customStyle === '') return defaults
+  const overlay = preserveDrawioPalette ? customStyle : refineLegacyDrawioStyle(customStyle)
+  return mergeDrawioStyle(defaults, overlay)
 }
 
 export function toDrawioEdgeStyle(theme, edge = {}, customStyle = '', { preserveDrawioPalette = false } = {}) {

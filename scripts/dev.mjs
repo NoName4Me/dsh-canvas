@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { lstat, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { gunzipSync } from 'node:zlib'
 import { context } from 'esbuild'
+import { tarFiles } from './lib/tar.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const drawioPluginDir = join(root, 'plugins', 'dsh-drawio')
@@ -56,38 +57,38 @@ function parseArgs(argv) {
   return opts
 }
 
-function tarFiles(bytes) {
-  const raw = bytes[0] === 0x1f && bytes[1] === 0x8b ? gunzipSync(bytes) : bytes
-  const files = new Map()
-  let offset = 0
-  let paxPath = null
-  let longName = null
-  while (offset + 512 <= raw.length) {
-    const header = raw.subarray(offset, offset + 512)
-    if (header.every(b => b === 0)) break
-    const nameRaw = header.subarray(0, 100).toString('utf8').replace(/\0.*$/u, '')
-    const prefixRaw = header.subarray(345, 500).toString('utf8').replace(/\0.*$/u, '')
-    const sizeRaw = header.subarray(124, 136).toString('utf8').replace(/\0.*$/u, '').trim()
-    const typeFlag = String.fromCharCode(header[156])
-    const size = sizeRaw ? Number.parseInt(sizeRaw, 8) : 0
-    const dataStart = offset + 512
-    const dataEnd = dataStart + size
-    const data = raw.subarray(dataStart, dataEnd)
-    offset = dataStart + Math.ceil(size / 512) * 512
-    if (typeFlag === 'L') { longName = data.toString('utf8').replace(/\0.*$/u, ''); continue }
-    if (typeFlag === 'x') {
-      const m = data.toString('utf8').match(/\d+ path=([^\n]+)\n/u)
-      if (m) paxPath = m[1]
-      continue
-    }
-    const path = paxPath ?? longName ?? (prefixRaw ? `${prefixRaw}/${nameRaw}` : nameRaw)
-    paxPath = null
-    longName = null
-    if (typeFlag === '0' || typeFlag === '\0') {
-      files.set(path.replace(/^\.\//u, ''), Buffer.from(data))
-    }
+const LEGACY_UNSCOPED_NAMES = ['dsh-drawio', 'dsh-excalidraw']
+
+function dshHomeDir() {
+  const configured = String(process.env.DSH_HOME ?? '').trim()
+  return configured === '' ? join(homedir(), '.dsh') : configured
+}
+
+async function cleanupLegacyUnscopedPlugins(profile) {
+  const profilePkgPath = join(dshHomeDir(), 'profiles', profile, 'package.json')
+  if (!existsSync(profilePkgPath)) return
+  let pkg
+  try {
+    pkg = JSON.parse(await readFile(profilePkgPath, 'utf8'))
+  } catch {
+    return
   }
-  return files
+  const deps = pkg?.dependencies ?? {}
+  const bundles = Array.isArray(pkg?.dsh?.profile?.bundles) ? pkg.dsh.profile.bundles : []
+  const legacyNames = LEGACY_UNSCOPED_NAMES.filter(
+    name => Object.hasOwn(deps, name) || bundles.includes(name),
+  )
+  if (legacyNames.length === 0) return
+  console.log(`[dev] Removing legacy unscoped plugin entries from profile "${profile}": ${legacyNames.join(', ')}`)
+  const result = spawnSync('dsh', ['plugin', '--profile', profile, 'remove', ...legacyNames], {
+    stdio: 'inherit',
+  })
+  if (result.error) {
+    throw new Error(`Failed to invoke dsh CLI: ${result.error.message}`)
+  }
+  if (result.status !== 0) {
+    throw new Error(`dsh plugin remove exited with code ${result.status}`)
+  }
 }
 
 async function prepareDrawioAssets() {
@@ -254,7 +255,10 @@ try {
   if (opts.install || opts.boot) checkDshVersion()
   if (enableDrawio) await prepareDrawioAssets()
   if (enableExcalidraw) watchCtx = await prepareExcalidrawEditor({ watch: !opts.once })
-  if (opts.install) linkPluginsIntoProfile(opts.profile, activeDirs)
+  if (opts.install) {
+    await cleanupLegacyUnscopedPlugins(opts.profile)
+    linkPluginsIntoProfile(opts.profile, activeDirs)
+  }
   if (!opts.boot) {
     if (watchCtx) await watchCtx.dispose()
     process.exit(0)

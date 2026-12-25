@@ -109,3 +109,22 @@ test('rejects invalid references, duplicate IDs, and cycles', () => {
 
   assert.equal(inferNodeRole({ label: 'Kafka Queue' }, 'architecture'), 'queue')
 })
+
+test('accepts 4000-char description and rejects unsupported theme', () => {
+  const doc = normalizeDiagram({
+    type: 'flowchart',
+    title: 'Long desc',
+    description: 'a'.repeat(4000),
+    theme: 'technical',
+    nodes: [{ id: 'n1', label: 'A' }],
+  })
+  assert.equal(doc.description.length, 4000)
+  assert.equal(doc.theme, 'technical')
+
+  assert.throws(() => normalizeDiagram({
+    type: 'flowchart',
+    title: 'Bad theme',
+    theme: 'neon-pink',
+    nodes: [{ id: 'n1', label: 'A' }],
+  }), /invalid-visual-theme|theme 必须是/u)
+})

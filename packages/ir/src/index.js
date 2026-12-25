@@ -35,6 +35,8 @@ export const EDGE_LINE_STYLES = Object.freeze(['solid', 'dashed', 'dotted'])
 
 export const MESSAGE_KINDS = Object.freeze(['sync', 'async', 'reply', 'self'])
 
+export const VISUAL_THEMES = Object.freeze(['auto', 'editorial', 'technical', 'warm', 'monochrome'])
+
 export const SAFE_ID_PATTERN = /^[A-Za-z0-9_.:@-]{1,512}$/u
 
 const DIAGRAM_TYPE_SET = new Set(DIAGRAM_TYPES)
@@ -42,6 +44,7 @@ const NODE_ROLE_SET = new Set(NODE_ROLES)
 const DIRECTION_SET = new Set(DIRECTIONS)
 const EDGE_LINE_STYLE_SET = new Set(EDGE_LINE_STYLES)
 const MESSAGE_KIND_SET = new Set(MESSAGE_KINDS)
+const VISUAL_THEME_SET = new Set(VISUAL_THEMES)
 
 function irError(code, message, status = 400, details) {
   return Object.assign(new Error(message), { code, status, details })
@@ -417,10 +420,14 @@ export function normalizeDiagram(input) {
   const title = boundedText(input.title, 'title', 200)
   const description = input.description === undefined || input.description === ''
     ? ''
-    : boundedText(input.description, 'description', 1_000, { empty: true })
-  const theme = typeof input.theme === 'string' && input.theme !== ''
+    : boundedText(input.description, 'description', 4_000, { empty: true })
+  const rawTheme = typeof input.theme === 'string' && input.theme !== ''
     ? input.theme
     : (typeof input.visualTheme === 'string' && input.visualTheme !== '' ? input.visualTheme : 'auto')
+  if (!VISUAL_THEME_SET.has(rawTheme)) {
+    throw irError('invalid-visual-theme', `theme 必须是 ${VISUAL_THEMES.join('、')} 之一。`)
+  }
+  const theme = rawTheme
   const direction = DIRECTION_SET.has(input.direction)
     ? input.direction
     : defaultDirectionFor(type)

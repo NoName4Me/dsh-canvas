@@ -7,6 +7,7 @@ import {
   resolveTheme,
   resolveThemeName,
   toDrawioEdgeStyle,
+  toDrawioGroupStyle,
   toDrawioNodeStyle,
   toExcalidrawEdgeStyle,
   toExcalidrawNodeStyle,
@@ -50,4 +51,18 @@ test('maps role tokens to draw.io and Excalidraw styles', () => {
   const exClean = toExcalidrawNodeStyle(decision, { sketchStyle: 'clean' })
   assert.equal(exClean.roughness, 0)
   assert.equal(toExcalidrawEdgeStyle(theme, { kind: 'reply' }).strokeStyle, 'dashed')
+})
+
+test('layers partial customStyle on top of draw.io role and group defaults', () => {
+  const theme = resolveTheme('technical')
+  const decision = resolveRoleToken('technical', 'decision')
+  const layeredNode = toDrawioNodeStyle(decision, 'strokeWidth=2;fillColor=#dae8fc;')
+  assert.match(layeredNode, /shape=rhombus;/u)
+  assert.match(layeredNode, /strokeWidth=2;/u)
+  assert.doesNotMatch(layeredNode, /#dae8fc/iu)
+  assert.match(layeredNode, /fillColor=#F4F7FA/iu)
+
+  const layeredGroup = toDrawioGroupStyle(theme, 'strokeWidth=2;')
+  assert.match(layeredGroup, new RegExp(`fillColor=${theme.group.fill}`, 'iu'))
+  assert.match(layeredGroup, /strokeWidth=2;/u)
 })

@@ -5,13 +5,18 @@ import { join } from 'node:path'
 import test from 'node:test'
 import {
   atomicWriteJson,
+  checkNotModified,
   createLockManager,
   createSessionBoardStore,
   createStaticAssetHandler,
   explicitlyForbidsDrawing,
+  getActiveEngine,
   readJson,
+  recordActiveEngine,
   requireOwnerPeer,
   sameOriginMutationGuard,
+  sendJson,
+  shouldInjectDesignContext,
 } from '../src/index.js'
 
 function mockRes() {
@@ -144,6 +149,36 @@ test('session board store enforces ownership and resolves active board', async (
     const found = await store.resolveBoard('sess-1')
     assert.equal(found.boardId, boardId)
     await assert.rejects(() => store.resolveBoard('sess-2', boardId), /不属于当前会话/u)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('sendJson honors HEAD and etag; checkNotModified returns 304 on match', () => {
+  const rHead = mockRes()
+  sendJson(rHead, 200, { ok: true }, { head: true, etag: '"rev-1"' })
+  assert.equal(rHead.status, 200)
+  assert.equal(rHead.headers.etag, '"rev-1"')
+  assert.equal(rHead.headers['cache-control'], 'no-cache')
+  assert.equal(rHead.body, '')
+
+  const r304 = mockRes()
+  assert.equal(checkNotModified({ headers: { 'if-none-match': '"rev-1"' } }, r304, '"rev-1"'), true)
+  assert.equal(r304.status, 304)
+
+  const rMiss = mockRes()
+  assert.equal(checkNotModified({ headers: { 'if-none-match': '"rev-0"' } }, rMiss, '"rev-1"'), false)
+})
+
+test('recordActiveEngine, getActiveEngine, and shouldInjectDesignContext coordinate dual engines', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-canvas-engine-'))
+  try {
+    assert.equal(shouldInjectDesignContext({ activeEngine: undefined, engine: 'drawio' }), true)
+    await recordActiveEngine('sess-e', 'excalidraw', 'board-1', '2026-12-25T00:00:00.000Z', { dataRoot: dir })
+    const active = await getActiveEngine('sess-e', { dataRoot: dir })
+    assert.equal(active?.engine, 'excalidraw')
+    assert.equal(shouldInjectDesignContext({ activeEngine: active, engine: 'excalidraw' }), true)
+    assert.equal(shouldInjectDesignContext({ activeEngine: active, engine: 'drawio' }), false)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

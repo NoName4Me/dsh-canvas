@@ -55,6 +55,11 @@ export function createSelectionContextMessage({
   })
 }
 
+export function shouldInjectDesignContext({ activeEngine, engine } = {}) {
+  if (!activeEngine || typeof activeEngine.engine !== 'string') return true
+  return activeEngine.engine === engine
+}
+
 export function createDesignContextMessage({
   kind,
   sectionName,

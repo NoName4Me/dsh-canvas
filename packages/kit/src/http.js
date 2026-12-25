@@ -101,14 +101,32 @@ export async function readJsonBody(req, maximum = 5 * 1024 * 1024) {
   }
 }
 
-export function sendJson(res, status, value) {
+export function sendJson(res, status, value, { head = false, etag } = {}) {
   const body = Buffer.from(JSON.stringify(value))
   res.statusCode = status
   res.setHeader('content-type', 'application/json; charset=utf-8')
-  res.setHeader('cache-control', 'no-store')
+  res.setHeader('cache-control', etag ? 'no-cache' : 'no-store')
+  if (etag) res.setHeader('etag', etag)
   res.setHeader('content-length', String(body.byteLength))
   res.setHeader('x-content-type-options', 'nosniff')
+  if (head || res.req?.method === 'HEAD') {
+    res.end()
+    return
+  }
   res.end(body)
+}
+
+export function checkNotModified(req, res, etag) {
+  if (!etag) return false
+  const ifNoneMatch = req?.headers?.['if-none-match']
+  if (typeof ifNoneMatch !== 'string' || ifNoneMatch.trim() === '') return false
+  const candidates = ifNoneMatch.split(',').map(token => token.trim())
+  if (!candidates.includes('*') && !candidates.includes(etag)) return false
+  res.statusCode = 304
+  res.setHeader('etag', etag)
+  res.setHeader('cache-control', 'no-cache')
+  res.end()
+  return true
 }
 
 export function createStaticAssetHandler({
@@ -166,9 +184,13 @@ export function createStaticAssetHandler({
     }
     await new Promise((resolveStream, rejectStream) => {
       const stream = createReadStream(target)
+      const finish = () => {
+        if (!res.writableEnded) stream.destroy()
+        resolveStream()
+      }
       stream.on('error', rejectStream)
-      res.on('finish', resolveStream)
-      res.on('close', resolveStream)
+      res.on('finish', finish)
+      res.on('close', finish)
       stream.pipe(res)
     })
   }

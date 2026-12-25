@@ -20,23 +20,86 @@ export function estimateLineWidth(text, fontSize = 14) {
   return width
 }
 
+function isLatinTokenChar(char) {
+  const code = char.codePointAt(0) ?? 0
+  return code > 0x20 && code <= 0x7e && char !== '-'
+}
+
+function tokenizeLine(line) {
+  const tokens = []
+  let i = 0
+  while (i < line.length) {
+    const ch = line[i]
+    if (ch === ' ' || ch === '\t') {
+      let ws = ''
+      while (i < line.length && (line[i] === ' ' || line[i] === '\t')) {
+        ws += line[i]
+        i += 1
+      }
+      tokens.push({ text: ws, kind: 'ws' })
+    } else if (isLatinTokenChar(ch)) {
+      let word = ''
+      while (i < line.length && isLatinTokenChar(line[i])) {
+        word += line[i]
+        i += 1
+      }
+      if (i < line.length && line[i] === '-') {
+        word += '-'
+        i += 1
+      }
+      tokens.push({ text: word, kind: 'word' })
+    } else {
+      tokens.push({ text: ch, kind: 'char' })
+      i += 1
+    }
+  }
+  return tokens
+}
+
 function wrapSingleLine(line, maxInnerWidth, fontSize) {
   if (estimateLineWidth(line, fontSize) <= maxInnerWidth) return [line]
+  const tokens = tokenizeLine(line)
   const out = []
   let current = ''
   let currentWidth = 0
-  for (const char of line) {
-    const w = charWidth(char, fontSize)
-    if (current !== '' && currentWidth + w > maxInnerWidth) {
-      out.push(current.trimEnd())
-      current = char === ' ' ? '' : char
-      currentWidth = char === ' ' ? 0 : w
-    } else {
-      current += char
+
+  const flush = () => {
+    const trimmed = current.trimEnd()
+    if (trimmed !== '') out.push(trimmed)
+    current = ''
+    currentWidth = 0
+  }
+
+  for (const token of tokens) {
+    const w = estimateLineWidth(token.text, fontSize)
+    if (current !== '' && currentWidth + w <= maxInnerWidth) {
+      current += token.text
       currentWidth += w
+      continue
+    }
+    if (token.kind === 'ws') {
+      flush()
+      continue
+    }
+    if (current !== '') {
+      flush()
+    }
+    if (w <= maxInnerWidth) {
+      current = token.text
+      currentWidth = w
+    } else {
+      // Single token exceeds line width: break by character
+      for (const char of token.text) {
+        const cw = charWidth(char, fontSize)
+        if (current !== '' && currentWidth + cw > maxInnerWidth) {
+          flush()
+        }
+        current += char
+        currentWidth += cw
+      }
     }
   }
-  if (current !== '') out.push(current.trimEnd())
+  flush()
   return out.length > 0 ? out : ['']
 }
 

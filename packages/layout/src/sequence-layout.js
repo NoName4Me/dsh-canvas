@@ -20,6 +20,12 @@ export function layoutSequence(doc, theme) {
 
   const indexOf = new Map(doc.participants.map((p, idx) => [p.id, idx]))
   const gaps = new Array(Math.max(0, count - 1)).fill(110)
+  const SELF_LOOP_W = 54
+
+  const maxLabelLineWidth = text => {
+    const lines = String(text ?? '').split(/\r?\n/u)
+    return lines.reduce((max, line) => Math.max(max, estimateLineWidth(line, theme.edge.fontSize)), 0)
+  }
 
   for (let i = 0; i < count - 1; i += 1) {
     const minPairGap = Math.ceil((headBoxes[i].width + headBoxes[i + 1].width) / 2 + 44)
@@ -29,10 +35,18 @@ export function layoutSequence(doc, theme) {
   for (const msg of doc.messages) {
     const fi = indexOf.get(msg.from)
     const ti = indexOf.get(msg.to)
-    if (fi === undefined || ti === undefined || fi === ti) continue
+    if (fi === undefined || ti === undefined) continue
+    const labelW = maxLabelLineWidth(msg.label)
+    if (fi === ti || msg.kind === 'self') {
+      if (fi < count - 1) {
+        const needed = Math.ceil(SELF_LOOP_W + labelW + 40)
+        gaps[fi] = Math.max(gaps[fi], needed)
+      }
+      continue
+    }
     const left = Math.min(fi, ti)
     const right = Math.max(fi, ti)
-    const labelNeeded = estimateLineWidth(msg.label, theme.edge.fontSize) + 56
+    const labelNeeded = labelW + 56
     const currentSpan = gaps.slice(left, right).reduce((sum, g) => sum + g, 0)
     if (labelNeeded > currentSpan) {
       const add = Math.ceil((labelNeeded - currentSpan) / (right - left))
@@ -68,7 +82,7 @@ export function layoutSequence(doc, theme) {
     const tx = centerMap.get(msg.to)
     const isSelf = msg.from === msg.to || msg.kind === 'self'
     if (isSelf) {
-      const loopW = 54
+      const loopW = SELF_LOOP_W
       const loopH = 34
       const startPoint = { x: fx, y }
       const endPoint = { x: fx, y: y + loopH }

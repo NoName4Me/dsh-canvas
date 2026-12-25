@@ -7,6 +7,7 @@ export {
   sameOriginMutationGuard,
   readJsonBody,
   sendJson,
+  checkNotModified,
   createStaticAssetHandler,
 } from './http.js'
 export {
@@ -15,10 +16,13 @@ export {
   sessionHash,
   createLockManager,
   createSessionBoardStore,
+  recordActiveEngine,
+  getActiveEngine,
 } from './store.js'
 export {
   explicitlyForbidsDrawing,
   executionSession,
+  shouldInjectDesignContext,
   createSelectionContextMessage,
   createDesignContextMessage,
 } from './context.js'
